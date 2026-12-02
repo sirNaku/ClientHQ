@@ -1,0 +1,96 @@
+# Client HQ: Phase 1 (v1.0.0)
+
+A social media manager's workspace that installs on your iPhone, iPad Pro or Mac like an app. It's built on the Whiskey Student engine. Each **client is a project**, and every project opens on the same baseline workspace:
+
+| View | What it does |
+|---|---|
+| **Today** | This week, day by day, with the client's posting slots filled or open (**Fill**). Growth goals with on-pace math, a follower log for each platform, the next shoot and its shot list, the pipeline, *Needs attention*, and the top growth insights. |
+| **Calendar** | Month grid on iPad, a day-by-day list on iPhone, and a **Board** by status: Idea → Planned → Shot → Edited → In review → Scheduled → Posted. |
+| **Ideas** | The client's idea bank, filtered by pillar. **Schedule** turns an idea into a planned post. |
+| **Results** | The post log, which takes the Journal's place. It has engagement rate, reach, follower growth chart with goal pace, top posts, results by pillar, **How to grow** insights and a **Monthly report**. |
+| **Strategy** | Strategy, Brand guide and Onboarding docs in Markdown, editable for each client. |
+| **Setup** | Profile, contact, platforms and handles, content pillars and series, weekly posting schedule, goals. You can also export the client, start a new client from this setup, or delete the client. |
+
+Outside the projects:
+
+- **Clients:** cards for every client (goal progress, this week's slots, next shoot, last follower log, flags). Search and filter by status.
+- **Week:** every client's posts, shoots and open slots in one week view, with a combined *Needs attention* list.
+- **New post (+):** plans a post for the client you're in, or asks which client.
+- **Field notes** and **Data:** the same as Whiskey Student.
+
+## The post planner
+
+Open any post, or tap **Fill** on an open slot. It has these sections:
+
+- **Idea:** title, platform, status, pillar, series, hook.
+- **Dates:** shoot date, post date, time, location.
+- **Shot list:** one shot per line, with a running count.
+- **Script & caption:** a word count and spoken length for the script, a caption counter against the platform's limit, and a hashtag counter (Instagram's limit is 30).
+- **Assets & approval:** a link to the shared folder, and the client's feedback.
+- **Results:** the link, reach, views, likes, comments, shares, saves, follows and clicks, with the engagement rate worked out live.
+
+`⌘ S` saves. If you leave with unsaved changes, the app asks first.
+
+## How "see how to grow" works
+
+The insights come only from what you log:
+
+- **Follower counts:** log them on Today once a week. They drive the goal pace and the growth chart.
+- **Post results:** add these 2–7 days after posting.
+
+From those, the app tells you whether each goal is on pace and how many followers a week it needs. It also reports how many planned slots were posted in the last 4 weeks, the best and weakest pillar, the strongest format, the best day to post and the best recent post. Engagement rate = (likes + comments + shares + saves) ÷ reach (or views).
+
+**Results → Monthly report** exports a Markdown report you can send or paste into an email: follower change, posts, engagement, top posts, what's working, and what's coming up.
+
+## The baseline template
+
+New clients start from `baseline.js`: 6 hospitality pillars, 6 series, a 5-slot weekly schedule, 12 starter ideas and 3 docs, with `{{name}}` swapped for the client. To change what new clients get, edit that file. Existing clients aren't affected. **Setup → New client from this setup** copies one client's pillars, series, schedule and docs to a new client.
+
+## Try it with the sample
+
+On an empty install, **Load a sample client** adds a made-up bar, "The Copper Still", with 10 weeks of follower counts, 14 posts with results, this week's plan and a shoot. Delete it in its Setup when you're done.
+
+## Install (GitHub Pages, about 5 minutes)
+
+1. In GitHub Desktop: **File → New repository**, name it `client-hq`, then copy these files into it: `index.html`, `styles.css`, `app.js`, `baseline.js`, `sw.js`, `manifest.webmanifest` and the `icons/` folder. Commit and **Publish repository**. Untick *Keep this code private* if your GitHub plan needs a public repo for Pages.
+2. On github.com: the repo → **Settings → Pages → Deploy from a branch → main / (root) → Save**.
+3. After a minute or two, open `https://sirnaku.github.io/client-hq/` in Safari → **Share → Add to Home Screen**. Always open it from the home-screen icon.
+
+The repo holds only the app's code. Client data never goes to GitHub.
+
+## Data and backups
+
+- Everything is stored **on the device only**, like Whiskey Student. iPhone and iPad keep separate data.
+- **Data → Back up now** saves one file. **Choose backup file** on the other device merges it in: newer edits win, and deletes carry over.
+- **Export one client** saves a single client's file, to move it to another device or hand it to another manager.
+- The app reminds you if you haven't backed up in 2 weeks.
+
+## Updating the app
+
+Change any file, bump `APP_VERSION` at the top of `app.js` and `CACHE` at the top of `sw.js` (e.g. `1.0.0` → `1.0.1`), then push. The app shows **A new version is ready → Update**.
+
+## Built to scale (Phase 2)
+
+The data is shaped so it can move to a server without being rebuilt:
+
+- **UUIDs** on every record, so they can go straight into Postgres/Supabase `uuid` keys.
+- A **`clientId`** on every post, idea, metric and doc, so each object store maps to a table.
+- **`createdAt` / `updatedAt`** on everything, and **soft deletes** (`deleted: true`), so devices can sync and merge.
+- One-client export and import already works. That's the core of handing a client to another manager.
+
+The likely Phase 2 path: Supabase sync across your devices (the same approach as FORGE), then logins, a team or agency layer (a `managers` table plus row-level security by client), and an approval link for clients.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `index.html` | App page |
+| `styles.css` | Design (light and dark mode follow the device) |
+| `app.js` | All app logic and on-device storage (IndexedDB) |
+| `baseline.js` | The template every new client starts from |
+| `sw.js` | Offline support |
+| `manifest.webmanifest` + `icons/` | Home-screen install, name and icon |
+
+## Keyboard shortcuts (Magic Keyboard / Mac)
+
+`N` new post · `C` clients · `W` week · `/` search clients · `1`–`6` switch views inside a client · `⌘ S` save
