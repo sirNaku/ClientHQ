@@ -1,4 +1,4 @@
-# Client HQ: Phase 1 (v1.0.0)
+# Client HQ: Phase 1 (v1.0.1)
 
 A social media manager's workspace that installs on your iPhone, iPad Pro or Mac like an app. It's built on the Whiskey Student engine. Each **client is a project**, and every project opens on the same baseline workspace:
 

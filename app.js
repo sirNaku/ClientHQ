@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.0.1";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;
@@ -266,9 +266,8 @@ function newPost(preset){
   const cid = route.name === "client" ? route.id : route.name === "post" ? route.clientId : null;
   if (cid && C(cid)) return go({name:"post", id:"", clientId:cid, preset:preset || null, isNew:true});
   const live = liveClients();
-  if (live.length === 1) return go({name:"post", id:"", clientId:live[0].id, preset:preset || null, isNew:true});
   if (!live.length) { toast("Add a client first."); return go({name:"newClient"}); }
-  go({name:"pick"});
+  go({name:"post", id:"", clientId: live.length === 1 ? live[0].id : (kv.lastClient && C(kv.lastClient)?.status !== "Archived" && C(kv.lastClient) ? kv.lastClient : ""), preset:preset || null, isNew:true, choose:true});
 }
 function openPost(id){ const p = D.posts.find(x => x.id === id); if (p) go({name:"post", id, clientId:p.clientId}); }
 
@@ -570,16 +569,16 @@ function renderCalendar(c){
 
 /* ---------- Post planner (a post or a shoot) ---------- */
 function renderPost(){
-  const c = C(route.clientId);
-  if (!c) { route = {name:"clients"}; history.replaceState(route, ""); return renderClients(); }
+  let c = C(route.clientId) || null;
   const existing = D.posts.find(p => p.id === route.id);
-  const fmts = formatsOf(c);
+  if (!c && (existing || !liveClients().length)) { route = {name:"clients"}; history.replaceState(route, ""); return renderClients(); }
+  const fmts = c ? formatsOf(c) : [];
   const {focus, fromIdea, ...preset} = route.preset || {};
-  const p = existing ? clone(existing) : Object.assign({id:uid(), clientId:c.id, title:"", pillar:"", series:"", platform:fmts[0] || "Shoot", status:"Planned", shootDate:"", postDate:"", time:"", location:"",
+  const p = existing ? clone(existing) : Object.assign({id:uid(), clientId:c ? c.id : "", title:"", pillar:"", series:"", platform:fmts[0] || "Shoot", status:"Planned", shootDate:"", postDate:"", time:"", location:"",
     hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:""}, preset);
   const shoot = isShoot(p);
-  const platOpts = [...new Set([...fmts, "Shoot", p.platform])].filter(Boolean);
-  setHeader({eyebrow: c.name + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post"), title: p.title || (shoot ? "New shoot" : "New post"), back:true});
+  const clientChoices = liveClients().concat(c && c.status === "Archived" ? [c] : []);
+  setHeader({eyebrow: (c ? c.name : "Choose a client") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post"), title: p.title || (shoot ? "New shoot" : "New post"), back:true});
   const opt = (list, val, blank) => (blank != null ? `<option value="">${blank}</option>` : "") + list.map(o => `<option ${o===val?"selected":""}>${esc(o)}</option>`).join("");
   const sections = [["pl-idea","Idea"],["pl-dates","Dates"],["pl-shots","Shot list"],["pl-copy","Script & caption"],["pl-approve","Assets & approval"],["pl-results","Results"]];
   $("#view").innerHTML = `<form class="item-f planner" id="itF" data-main novalidate>
@@ -587,11 +586,12 @@ function renderPost(){
     <div class="pl-body">
     <section class="sec" id="pl-idea"><h2 class="sec-h">Content idea</h2>
       <div class="fg">
+        <div class="f wide"><label for="i-client">Client</label><select id="i-client" name="clientId">${c ? "" : `<option value="" selected disabled>Choose a client</option>`}${clientChoices.map(x => `<option value="${esc(x.id)}" ${c && x.id === c.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
         <div class="f wide"><label for="i-title">Title</label><input id="i-title" name="title" value="${esc(p.title)}" placeholder="e.g. Friday night in 30 seconds" autocomplete="off"></div>
-        <div class="f"><label for="i-platform">Platform</label><select id="i-platform" name="platform">${opt(platOpts, p.platform)}</select></div>
+        <div class="f"><label for="i-platform">Platform</label><select id="i-platform" name="platform"></select></div>
         <div class="f"><label for="i-status">Status</label><select id="i-status" name="status">${opt(STATUSES, p.status)}</select></div>
-        <div class="f"><label for="i-pillar">Pillar</label><select id="i-pillar" name="pillar">${opt((c.pillars||[]).filter(Boolean).concat(p.pillar && !(c.pillars||[]).includes(p.pillar) ? [p.pillar] : []), p.pillar, "None")}</select></div>
-        <div class="f"><label for="i-series">Series</label><input id="i-series" name="series" list="seriesList" value="${esc(p.series)}" autocomplete="off"><datalist id="seriesList">${(c.series||[]).map(s => `<option value="${esc(s)}">`).join("")}</datalist></div>
+        <div class="f"><label for="i-pillar">Pillar</label><select id="i-pillar" name="pillar"></select></div>
+        <div class="f"><label for="i-series">Series</label><input id="i-series" name="series" list="seriesList" value="${esc(p.series)}" autocomplete="off"><datalist id="seriesList"></datalist></div>
         <div class="f wide"><label for="i-hook">Hook (first 3 seconds)</label><input id="i-hook" name="hook" value="${esc(p.hook)}" autocomplete="off" placeholder="The line or image you open on"></div>
       </div></section>
     <section class="sec" id="pl-dates"><h2 class="sec-h">Dates</h2>
@@ -628,6 +628,23 @@ function renderPost(){
       <button class="btn primary" type="submit">${existing ? "Save" : "Add to calendar"}</button></div></form>`;
   const f = $("#itF");
   dirty = false;
+  const fillLists = (want) => {
+    const fm = c ? formatsOf(c) : [];
+    const pl = want !== undefined ? want : ($("#i-platform").value || (p.platform === "Shoot" && !existing && !preset.platform && fm[0] ? fm[0] : p.platform)), pi = $("#i-pillar").value || p.pillar;
+    $("#i-platform").innerHTML = opt([...new Set([...fm, "Shoot", pl])].filter(Boolean), pl);
+    if (!$("#i-platform").value && fm[0]) $("#i-platform").value = fm[0];
+    const pills = c ? (c.pillars || []).filter(Boolean) : [];
+    $("#i-pillar").innerHTML = opt(pills.concat(pi && !pills.includes(pi) ? [pi] : []), pi, "None");
+    $("#seriesList").innerHTML = (c?.series || []).map(x => `<option value="${esc(x)}">`).join("");
+    $("#eyebrow").textContent = (c ? c.name : "Choose a client") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post");
+  };
+  fillLists();
+  $("#i-client").onchange = e => {
+    c = C(e.target.value); dirty = true;
+    // a new client may not use the old format; fall back to its first format
+    const cur = $("#i-platform").value, fm = formatsOf(c);
+    fillLists(cur === "Shoot" || fm.includes(cur) ? cur : (fm[0] || "Shoot")); $("#itMsg").textContent = "";
+  };
   const words = () => { const n = ($("#i-script").value.match(/\S+/g) || []).length; $("#wordCount").textContent = n ? `${n} words · about ${Math.max(1, Math.round(n / 2.5))} sec spoken` : ""; };
   const shots = () => { const n = $("#i-shots").value.split("\n").filter(s => s.trim()).length; $("#shotCount").textContent = n ? plural(n, "shot") : ""; };
   const cap = () => { const lim = CAPTION_LIMIT[groupOf($("#i-platform").value)]; const n = [...$("#i-caption").value].length; const el = $("#capCount"); el.textContent = n ? `${n}${lim ? " / " + lim.toLocaleString() : ""}` : ""; el.classList.toggle("over", !!lim && n > lim); };
@@ -638,7 +655,7 @@ function renderPost(){
   $("#i-platform").onchange = () => { cap(); tags(); dirty = true; };
   $("#i-title").addEventListener("input", e => $("#title").textContent = e.target.value || "New post");
   $$(".steps a", f).forEach(x => x.onclick = ev => { ev.preventDefault(); document.querySelector(x.getAttribute("href"))?.scrollIntoView({behavior:"smooth", block:"start"}); });
-  $("#itCancel").onclick = () => { dirty = false; history.length > 1 ? history.back() : go({name:"client", id:c.id, sub:"today"}); };
+  $("#itCancel").onclick = () => { dirty = false; history.length > 1 ? history.back() : go(c ? {name:"client", id:c.id, sub:"today"} : {name:"clients"}); };
   if ($("#itDup")) $("#itDup").onclick = () => {
     const copy = {...clone(existing), id:undefined, createdAt:undefined, updatedAt:undefined, title:existing.title + " (copy)", status:"Planned", link:"", postDate:"", shootDate:""};
     NUMS.forEach(([k]) => delete copy[k]); delete copy.id;
@@ -651,11 +668,14 @@ function renderPost(){
   f.onsubmit = async ev => {
     ev.preventDefault();
     const data = Object.fromEntries(new FormData(f).entries());
+    if (!c) { $("#itMsg").textContent = "Choose a client."; $("#i-client").focus(); return; }
     if (!data.title.trim()) { $("#itMsg").textContent = "Give it a title."; $("#i-title").focus(); return; }
+    data.clientId = c.id;
     Object.assign(p, data, {title:data.title.trim()});
     for (const [k] of NUMS) p[k] = num(data[k]);
     if (!existing && fromIdea) { const idea = D.ideas.find(x => x.id === fromIdea); if (idea) { idea.used = (idea.used || 0) + 1; await save("ideas", idea); } }
-    await save("posts", p); dirty = false; toast(existing ? "Saved." : "Added to the calendar.");
+    await save("posts", p); dirty = false; setKV("lastClient", c.id);
+    toast(existing ? "Saved." : `Added to ${c.name}’s calendar.`);
     history.length > 1 ? history.back() : go({name:"client", id:c.id, sub:"today"});
   };
   if (focus === "results") setTimeout(() => $("#pl-results")?.scrollIntoView({block:"start"}), 50);
