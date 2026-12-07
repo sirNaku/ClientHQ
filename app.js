@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.2.0";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;
@@ -33,7 +33,7 @@ const READY = new Set(["In review","Scheduled","Posted"]);
 const CLIENT_TYPES = ["Bar","Restaurant","Bar & restaurant","Spirits brand","Hotel","Event venue","Retail","Other"];
 const CLIENT_STATUSES = ["Active","Onboarding","Paused","Archived"];
 const NOTE_TYPES = ["Idea","Improvement","Bug","Feature","Observation"];
-const NOTE_AREAS = ["General","Clients","Week","Today","Calendar","Post planner","Ideas","Results","Strategy","Setup","Data & backup","Phase 2"];
+const NOTE_AREAS = ["General","Clients","Projects","Deliverables","Week","Today","Calendar","Post planner","Ideas","Results","Strategy","Setup","Data & backup","Phase 2"];
 const NUMS = [["reach","Reach"],["views","Views / plays"],["likes","Likes"],["comments","Comments"],["shares","Shares"],["saves","Saves"],["follows","Follows gained"],["clicks","Link / profile clicks"]];
 const CAPTION_LIMIT = {"Instagram":2200,"TikTok":4000,"Facebook":63206,"YouTube":5000,"LinkedIn":3000,"X":280,"Pinterest":500,"Google Business":1500};
 const DOW = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
@@ -71,8 +71,9 @@ function toast(msg, action){
 }
 
 /* ---------------- storage (IndexedDB) ---------------- */
-const DB_NAME = "client-hq", DB_VER = 1;
-const STORES = ["clients","posts","ideas","metrics","docs","notes"];
+const DB_NAME = "client-hq", DB_VER = 2;
+/* "clients" holds every workspace: clients (kind "client" or unset) and projects (kind "project"). */
+const STORES = ["clients","posts","ideas","metrics","docs","notes","deliverables","templates"];
 let idb;
 function openDB(){
   return new Promise((res, rej) => {
@@ -114,10 +115,28 @@ async function remove(s, id){
 }
 
 const C = id => D.clients.find(c => c.id === id);
-const postsOf = cid => D.posts.filter(p => p.clientId === cid);
+/* workspaces: a client, a project inside a client, or a standalone project */
+const isProject = w => !!w && w.kind === "project";
+const parentOf = w => isProject(w) && w.parentId ? C(w.parentId) || null : null;
+const mid = id => { const p = parentOf(C(id)); return p ? p.id : id; };   // whose follower log a workspace uses
+const CLOSED = new Set(["Archived","Wrapped"]);
+/* a client's posts include its projects' posts (post.clientId = client); a project's posts are post.projectId = project */
+const postsOf = id => isProject(C(id)) ? D.posts.filter(p => p.projectId === id) : D.posts.filter(p => p.clientId === id);
 const ideasOf = cid => D.ideas.filter(p => p.clientId === cid);
 const docsOf = cid => D.docs.filter(p => p.clientId === cid);
-const liveClients = () => D.clients.filter(c => c.status !== "Archived").sort((a,b) => (a.name||"").localeCompare(b.name||""));
+const delivOf = id => D.deliverables.filter(x => x.clientId === id).sort((a,b) => (a.due||"9").localeCompare(b.due||"9"));
+const projectsOf = cid => D.clients.filter(w => isProject(w) && w.parentId === cid).sort((a,b) => (a.launchDate||a.startDate||"").localeCompare(b.launchDate||b.startDate||""));
+const byName = (a,b) => (a.name||"").localeCompare(b.name||"");
+const liveClients = () => D.clients.filter(c => !CLOSED.has(c.status)).sort(byName);   // every open workspace
+const topLevel = () => liveClients().filter(w => !parentOf(w));                         // clients + standalone projects
+const wsLabel = w => w ? (parentOf(w) ? parentOf(w).name + " › " + w.name : w.name) : "";
+const PT = () => window.CHQ_PROJECT_TYPES;
+const ptype = w => PT().find(t => t.key === w?.projectType) || null;
+const PHASES = ["Pre-production","Production","Post-production","Live","Wrap"];
+const PROJECT_STATUSES = ["Planning","Active","Wrapped","Archived"];
+const DELIV_STATUSES = ["To do","In progress","In review","Delivered"];
+const TARGET_METRICS = [["reach","Reach"],["views","Views"],["interactions","Interactions"],["er","Engagement rate (%)"],["posts","Posts published"],["follows","Follows gained (from posts)"],["followers","Followers gained (log)"],["clicks","Link / profile clicks"],["custom","Custom (enter the actual)"]];
+const metricLabel = t => t.metric === "custom" ? (t.label || "Custom") : (t.label || (TARGET_METRICS.find(m => m[0] === t.metric) || [,t.metric])[1]);
 const isShoot = p => p.platform === "Shoot";
 const itemDate = p => isShoot(p) ? p.shootDate : p.postDate;
 const formatsOf = c => (c.platforms || []).flatMap(g => FORMATS[g] || []);
@@ -130,10 +149,10 @@ const hasNums = p => NUMS.some(([k]) => num(p[k]) != null);
 const interactions = p => ["likes","comments","shares","saves"].reduce((s, k) => s + (num(p[k]) || 0), 0);
 const erOf = p => { const d = num(p.reach) || num(p.views); if (!d) return null; return interactions(p) / d; };
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null;
-const mOf = (cid, plat) => D.metrics.filter(m => m.clientId === cid && m.platform === plat && num(m.followers) != null).sort((a,b) => a.date.localeCompare(b.date));
+const mOf = (cid, plat) => { const o = mid(cid); return D.metrics.filter(m => m.clientId === o && m.platform === plat && num(m.followers) != null).sort((a,b) => a.date.localeCompare(b.date)); };
 const latestM = (cid, plat) => { const l = mOf(cid, plat); return l[l.length - 1] || null; };
 const valueAt = (cid, plat, date) => { const l = mOf(cid, plat).filter(m => m.date <= date); return l.length ? l[l.length - 1] : null; };
-const lastLogDate = cid => D.metrics.filter(m => m.clientId === cid).map(m => m.date).sort().pop() || null;
+const lastLogDate = cid => D.metrics.filter(m => m.clientId === mid(cid)).map(m => m.date).sort().pop() || null;
 
 function goalState(c, g){
   const t = today();
@@ -162,7 +181,8 @@ function weekRows(c, ds){
   const d = dateOf(ds);
   const items = postsOf(c.id).filter(p => itemDate(p) === ds).sort((a,b) => (a.time||"99").localeCompare(b.time||"99"));
   const used = new Set(), rows = [];
-  for (const s of (c.template || []).filter(s => Number(s.day) === d.getDay()).sort((a,b) => (a.time||"").localeCompare(b.time||""))) {
+  const inWindow = !isProject(c) || ((!c.startDate || ds >= c.startDate) && (!c.endDate || ds <= c.endDate));
+  for (const s of (inWindow ? c.template || [] : []).filter(s => Number(s.day) === d.getDay()).sort((a,b) => (a.time||"").localeCompare(b.time||""))) {
     const m = items.find(p => !used.has(p.id) && !isShoot(p) && p.platform === s.platform);
     if (m) { used.add(m.id); rows.push({type:"post", post:m, time:s.time || m.time}); }
     else rows.push({type:"open", slot:s, date:ds});
@@ -177,8 +197,16 @@ function weekFill(c, mon){
 }
 
 /* things that need the manager's attention, per client */
-function attention(c){
+function attention(c, {projectOnly = false} = {}){
   const t = today(), out = [];
+  if (isProject(c)) {
+    const dl = delivOf(c.id).filter(x => x.status !== "Delivered" && x.due);
+    const late = dl.filter(x => x.due < t);
+    if (late.length) out.push({tone:"warn", text:`${plural(late.length, "deliverable")} overdue${late.length === 1 ? `: <b>${esc(late[0].name)}</b>` : ""}.`, sub:"deliverables"});
+    dl.filter(x => x.due >= t && daysBetween(t, x.due) <= 3).forEach(x => out.push({tone:"warn", text:`<b>${esc(x.name)}</b> is due ${esc(shortDate(x.due))} and is ${esc(x.status)}.`, sub:"deliverables"}));
+    if (c.endDate && c.endDate < t && !CLOSED.has(c.status)) out.push({tone:"info", text:`Ended ${esc(fmtDate(c.endDate))}. Export the wrap report and mark it Wrapped.`, sub:"results"});
+  }
+  if (projectOnly) return out;
   const ps = postsOf(c.id).filter(p => !isShoot(p));
   const overdue = ps.filter(p => p.postDate && p.postDate < t && p.status !== "Posted");
   if (overdue.length) out.push({tone:"warn", text:`${plural(overdue.length, "post")} past the post date and not marked Posted.`, id:overdue[0].id});
@@ -189,7 +217,7 @@ function attention(c){
   const noNums = ps.filter(p => p.status === "Posted" && p.postDate && daysBetween(p.postDate, t) >= 2 && daysBetween(p.postDate, t) <= 45 && !hasNums(p));
   if (noNums.length) out.push({tone:"info", text:`${plural(noNums.length, "posted item")} without results. Add the numbers so the insights stay accurate.`, id:noNums[0].id, sub:"results"});
   const ll = lastLogDate(c.id);
-  if ((c.platforms||[]).length && (!ll || daysBetween(ll, t) >= 8)) out.push({tone:"info", text: ll ? `Followers last logged ${plural(daysBetween(ll, t), "day")} ago.` : "No follower counts logged yet. Log them on Today.", sub:"today"});
+  if (mid(c.id) === c.id && (c.platforms||[]).length && (!ll || daysBetween(ll, t) >= 8) && !(isProject(c) && c.endDate && c.endDate < t)) out.push({tone:"info", text: ll ? `Followers last logged ${plural(daysBetween(ll, t), "day")} ago.` : "No follower counts logged yet. Log them on Today.", sub:"today"});
   return out;
 }
 
@@ -208,7 +236,14 @@ function insights(c){
     else if (s.state === "missed") out.push({tone:"warn", text:`The <b>${esc(g.platform)}</b> goal date has passed (${fmtN(s.now)} of ${fmtN(s.target)}). Set a new goal in Setup.`});
   }
   // posting consistency over the last 4 weeks
-  const slotsPerWeek = (c.template || []).length;
+  if (isProject(c)) for (const tg of (c.targets || [])) {
+    const st = targetState(c, tg); if (st.actual == null) continue;
+    const lab = esc(metricLabel(tg));
+    if (st.state === "reached") out.push({tone:"good", text:`<b>${lab}</b> target reached: ${st.show(st.actual)} of ${st.show(st.target)}.`});
+    else if (st.state === "behind") out.push({tone:"warn", text:`<b>${lab}</b> is behind: ${st.show(st.actual)} of ${st.show(st.target)} with ${Math.round(st.elapsed*100)}% of the project time used.`});
+    else if (st.state === "ontrack") out.push({tone:"good", text:`<b>${lab}</b> is on track: ${st.show(st.actual)} of ${st.show(st.target)}.`});
+  }
+  const slotsPerWeek = isProject(c) ? 0 : (c.template || []).length;
   if (slotsPerWeek) {
     const from = isoOf(addDays(dateOf(t), -28));
     const done = ps.filter(p => p.status === "Posted" && p.postDate > from && p.postDate <= t).length;
@@ -235,6 +270,54 @@ function insights(c){
     out.push({tone:"info", text:`Log results for at least 4 posts to see which pillars, formats and days perform best.`});
   }
   return out;
+}
+
+/* ---------------- projects: targets ---------------- */
+function followersGained(w, from, to){
+  let sum = null;
+  for (const g of (C(mid(w.id))?.platforms || w.platforms || [])) {
+    const ms = mOf(w.id, g); if (!ms.length) continue;
+    const a = valueAt(w.id, g, from) || ms.find(m => m.date >= from), b = valueAt(w.id, g, to);
+    if (a && b && b.date >= a.date) sum = (sum || 0) + num(b.followers) - num(a.followers);
+  }
+  return sum;
+}
+function targetActual(w, tg){
+  const posted = postsOf(w.id).filter(p => !isShoot(p) && p.status === "Posted");
+  const sum = k => posted.reduce((s, p) => s + (num(p[k]) || 0), 0);
+  switch (tg.metric) {
+    case "reach": return posted.reduce((s, p) => s + (num(p.reach) || num(p.views) || 0), 0);
+    case "views": return sum("views");
+    case "interactions": return posted.reduce((s, p) => s + interactions(p), 0);
+    case "er": { const e = avg(posted.map(erOf).filter(x => x != null)); return e == null ? null : e * 100; }
+    case "posts": return posted.length;
+    case "follows": return sum("follows");
+    case "clicks": return sum("clicks");
+    case "followers": { const f = w.startDate || w.createdAt?.slice(0,10); const t = w.endDate && w.endDate < today() ? w.endDate : today(); return f ? followersGained(w, f, t) : null; }
+    default: return num(tg.actual);
+  }
+}
+function targetState(w, tg){
+  const actual = targetActual(w, tg), target = num(tg.target);
+  const show = v => v == null ? "—" : tg.metric === "er" ? v.toFixed(1) + "%" : fmtN(v);
+  const out = {actual, target, show, progress: actual != null && target ? Math.max(0, Math.min(1, actual / target)) : 0};
+  const from = w.launchDate || w.startDate, to = w.endDate;
+  out.elapsed = from && to ? Math.max(0, Math.min(1, daysBetween(from, today()) / Math.max(1, daysBetween(from, to)))) : null;
+  if (actual == null || !target) out.state = "nodata";
+  else if (actual >= target) out.state = "reached";
+  else if (tg.metric === "er") out.state = actual >= target * .85 ? "ontrack" : "behind";   // a rate, not a running total
+  else if (out.elapsed == null || out.elapsed <= 0) out.state = "pending";
+  else out.state = actual / target >= out.elapsed * .85 ? "ontrack" : "behind";
+  return out;
+}
+const daysTo = d => d ? daysBetween(today(), d) : null;
+function countdown(w){
+  const t = today();
+  if (w.launchDate && w.launchDate > t) return {n:daysTo(w.launchDate), label:`${daysTo(w.launchDate) === 1 ? "day" : "days"} to go-live`};
+  if (w.startDate && w.startDate > t) return {n:daysTo(w.startDate), label:`${daysTo(w.startDate) === 1 ? "day" : "days"} to start`};
+  if (w.endDate && w.endDate >= t) return {n:daysTo(w.endDate), label:`${daysTo(w.endDate) === 1 ? "day" : "days"} left`};
+  if (w.endDate) return {n:daysBetween(w.endDate, t), label:"days since it ended"};
+  return null;
 }
 
 /* ---------------- navigation ---------------- */
@@ -266,10 +349,10 @@ function newPost(preset){
   const cid = route.name === "client" ? route.id : route.name === "post" ? route.clientId : null;
   if (cid && C(cid)) return go({name:"post", id:"", clientId:cid, preset:preset || null, isNew:true});
   const live = liveClients();
-  if (!live.length) { toast("Add a client first."); return go({name:"newClient"}); }
-  go({name:"post", id:"", clientId: live.length === 1 ? live[0].id : (kv.lastClient && C(kv.lastClient)?.status !== "Archived" && C(kv.lastClient) ? kv.lastClient : ""), preset:preset || null, isNew:true, choose:true});
+  if (!live.length) { toast("Add a client or project first."); return go({name:"newClient"}); }
+  go({name:"post", id:"", clientId: live.length === 1 ? live[0].id : (kv.lastClient && C(kv.lastClient) && !CLOSED.has(C(kv.lastClient).status) ? kv.lastClient : ""), preset:preset || null, isNew:true, choose:true});
 }
-function openPost(id){ const p = D.posts.find(x => x.id === id); if (p) go({name:"post", id, clientId:p.clientId}); }
+function openPost(id){ const p = D.posts.find(x => x.id === id); if (p) go({name:"post", id, clientId:(p.projectId && C(p.projectId)) ? p.projectId : p.clientId}); }
 
 function setHeader({eyebrow = "Social media manager", title = null, titleHTML = null, back = false, actions = ""} = {}){
   $("#eyebrow").textContent = eyebrow;
@@ -296,44 +379,54 @@ document.addEventListener("keydown", ev => {
   else if (ev.key === "c") { ev.preventDefault(); go({name:"clients"}); }
   else if (ev.key === "w") { ev.preventDefault(); go({name:"week"}); }
   else if (ev.key === "/") { ev.preventDefault(); if (route.name !== "clients") go({name:"clients"}); setTimeout(() => $("#cq")?.focus(), 0); }
-  else if (route.name === "client" && /^[1-6]$/.test(ev.key)) { ev.preventDefault(); const sub = SUBS[Number(ev.key) - 1][0]; go({name:"client", id:route.id, sub}, {replace:true}); }
+  else if (route.name === "client" && /^[1-7]$/.test(ev.key)) { const subs = subsFor(C(route.id)); const x = subs[Number(ev.key) - 1]; if (x) { ev.preventDefault(); go({name:"client", id:route.id, sub:x[0]}, {replace:true}); } }
 });
 
 /* =====================================================================
    CLIENTS (home)
    ===================================================================== */
-let clientQ = "", clientFilter = "live";
+let clientQ = "", clientFilter = "live", kindFilter = "all";
+const isLiveStatus = w => !CLOSED.has(w.status);
 function renderClients(){
-  setHeader({actions:`<button class="btn small primary" type="button" id="addC">Add client</button>`});
+  setHeader({actions:`<button class="btn small primary" type="button" id="addC">Add</button>`});
   $("#addC").onclick = () => go({name:"newClient"});
   const v = $("#view");
   if (!D.clients.length) {
-    v.innerHTML = `<div class="empty"><h2>Your clients live here</h2>
-      <p>Each client is a project. Every project opens on the same workspace: this week’s posting slots, the calendar and board, an idea bank, results, the strategy docs and setup.</p>
-      <div class="btnrow" style="justify-content:center;margin-top:14px"><button class="btn primary" type="button" id="e1">Add your first client</button><button class="btn" type="button" id="e2">Load a sample client</button></div>
-      <p class="muted small" style="margin-top:14px">The sample is a made-up bar with a few weeks of posts and numbers, so you can see how goals and insights work. Delete it any time.</p></div>`;
-    $("#e1").onclick = () => go({name:"newClient"});
-    $("#e2").onclick = async () => { const c = await loadSample(); toast("Sample client loaded."); go({name:"client", id:c.id, sub:"today"}); };
+    v.innerHTML = `<div class="empty"><h2>Your clients and projects live here</h2>
+      <p>A <b>client</b> is an account you grow over time. A <b>project</b> is time-boxed work with a start and an end: a campaign, an event, a series, a brand collab, a shoot, a holiday promo. Projects can belong to a client or stand on their own.</p>
+      <div class="btnrow" style="justify-content:center;margin-top:14px"><button class="btn primary" type="button" id="e1">Add a client</button><button class="btn" type="button" id="e3">Start a project</button><button class="btn" type="button" id="e2">Load a sample</button></div>
+      <p class="muted small" style="margin-top:14px">The sample is a made-up bar with a few weeks of numbers and a holiday promo project, so you can see how goals, targets and insights work. Delete it any time.</p></div>`;
+    $("#e1").onclick = () => go({name:"newClient", mode:"client"});
+    $("#e3").onclick = () => go({name:"newClient"});
+    $("#e2").onclick = async () => { const c = await loadSample(); toast("Sample loaded."); go({name:"client", id:c.id, sub:"today"}); };
     return;
   }
   const t = today(), mon = mondayOf(new Date());
-  const live = liveClients();
-  const totals = live.reduce((a, c) => { const f = weekFill(c, mon); a.filled += f.filled; a.open += f.open; a.attn += attention(c).filter(x => x.tone === "warn").length; return a; }, {filled:0, open:0, attn:0});
+  const top = topLevel();
+  const totals = top.reduce((a, c) => { const f = weekFill(c, mon); a.filled += f.filled; a.open += f.open; a.attn += attention(c).filter(x => x.tone === "warn").length; return a; }, {filled:0, open:0, attn:0});
+  totals.attn += liveClients().filter(w => parentOf(w)).reduce((n, w) => n + attention(w, {projectOnly:true}).filter(x => x.tone === "warn").length, 0);
+  const liveP = liveClients().filter(isProject);
   v.innerHTML = `
-    <div class="kpis"><div><div class="label">Active clients</div><div class="v">${live.filter(c => c.status === "Active").length}</div><div class="d">${live.length} in progress</div></div>
+    <div class="kpis"><div><div class="label">Active clients</div><div class="v">${liveClients().filter(c => !isProject(c) && c.status === "Active").length}</div><div class="d">${liveClients().filter(c => !isProject(c)).length} in progress</div></div>
+      <div><div class="label">Projects</div><div class="v">${liveP.length}</div><div class="d">${liveP.filter(p => p.launchDate && p.launchDate >= t && daysBetween(t, p.launchDate) <= 14).length} going live in 2 weeks</div></div>
       <div><div class="label">This week</div><div class="v">${totals.filled}</div><div class="d">posts planned · ${totals.open} open ${totals.open === 1 ? "slot" : "slots"}</div></div>
-      <div><div class="label">Needs attention</div><div class="v ${totals.attn ? "warn" : ""}">${totals.attn}</div><div class="d">across all clients</div></div>
-      <div><div class="label">Posted, 30 days</div><div class="v">${D.posts.filter(p => p.status === "Posted" && p.postDate && daysBetween(p.postDate, t) <= 30 && daysBetween(p.postDate, t) >= 0 && C(p.clientId)?.status !== "Archived").length}</div><div class="d">all clients</div></div></div>
-    <div class="home-top"><input class="field-s" id="cq" type="search" placeholder="Search clients" aria-label="Search clients" value="${esc(clientQ)}">
-      <select class="field-s" id="cf" aria-label="Show"><option value="live" ${clientFilter==="live"?"selected":""}>In progress</option><option value="Archived" ${clientFilter==="Archived"?"selected":""}>Archived</option><option value="all" ${clientFilter==="all"?"selected":""}>All clients</option></select></div>
-    <div class="client-grid" id="cGrid"></div>`;
+      <div><div class="label">Needs attention</div><div class="v ${totals.attn ? "warn" : ""}">${totals.attn}</div><div class="d">across everything</div></div></div>
+    <div class="filters" id="kf">${[["all","All"],["client","Clients"],["project","Projects"]].map(([k,l]) => `<button type="button" data-k="${k}" aria-pressed="${kindFilter===k}">${l}</button>`).join("")}</div>
+    <div class="home-top"><input class="field-s" id="cq" type="search" placeholder="Search clients and projects" aria-label="Search clients and projects" value="${esc(clientQ)}">
+      <select class="field-s" id="cf" aria-label="Show">${[["live","In progress"],["Wrapped","Wrapped"],["Archived","Archived"],["all","Everything"]].map(([k,l]) => `<option value="${k}" ${clientFilter===k?"selected":""}>${l}</option>`).join("")}</select></div>
+    <div id="cGrid"></div>`;
   const draw = () => {
     const q = clientQ.toLowerCase();
-    const list = D.clients.filter(c => (clientFilter === "all" || (clientFilter === "live" ? c.status !== "Archived" : c.status === clientFilter)) && (!q || [c.name, c.type, c.contactName, ...(Object.values(c.handles||{}))].join(" ").toLowerCase().includes(q)))
-      .sort((a,b) => CLIENT_STATUSES.indexOf(a.status) - CLIENT_STATUSES.indexOf(b.status) || (a.name||"").localeCompare(b.name||""));
-    $("#cGrid").innerHTML = list.length ? list.map(c => clientCard(c, mon)).join("") : `<p class="muted">No clients match.</p>`;
+    const match = c => (clientFilter === "all" || (clientFilter === "live" ? isLiveStatus(c) : c.status === clientFilter))
+      && (!q || [c.name, c.type, c.contactName, ptype(c)?.label, parentOf(c)?.name, ...(Object.values(c.handles||{}))].join(" ").toLowerCase().includes(q));
+    const cl = D.clients.filter(c => !isProject(c) && match(c)).sort((a,b) => CLIENT_STATUSES.indexOf(a.status) - CLIENT_STATUSES.indexOf(b.status) || byName(a,b));
+    const pr = D.clients.filter(c => isProject(c) && match(c)).sort((a,b) => PROJECT_STATUSES.indexOf(a.status) - PROJECT_STATUSES.indexOf(b.status) || (a.launchDate||a.startDate||"9").localeCompare(b.launchDate||b.startDate||"9"));
+    const sec = (title, list, card) => list.length ? `${kindFilter === "all" ? `<h2 class="grid-h">${title} <span class="muted">${list.length}</span></h2>` : ""}<div class="client-grid">${list.map(x => card(x, mon)).join("")}</div>` : "";
+    const html = (kindFilter !== "project" ? sec("Clients", cl, clientCard) : "") + (kindFilter !== "client" ? sec("Projects", pr, projectCard) : "");
+    $("#cGrid").innerHTML = html || `<p class="muted">Nothing matches.</p>`;
     $$("#cGrid [data-c]").forEach(b => b.onclick = () => go({name:"client", id:b.dataset.c, sub:"today"}));
   };
+  $$("#kf button").forEach(b => b.onclick = () => { kindFilter = b.dataset.k; $$("#kf button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); draw(); });
   $("#cq").oninput = e => { clientQ = e.target.value; draw(); };
   $("#cf").onchange = e => { clientFilter = e.target.value; draw(); };
   draw();
@@ -342,32 +435,68 @@ function clientCard(c, mon){
   const g = (c.goals || [])[0], s = g ? goalState(c, g) : null;
   const f = weekFill(c, mon);
   const next = postsOf(c.id).filter(p => isShoot(p) && p.shootDate >= today() && p.status !== "Posted").sort((a,b) => a.shootDate.localeCompare(b.shootDate))[0];
-  const warn = attention(c).filter(x => x.tone === "warn").length;
+  const warn = attention(c).filter(x => x.tone === "warn").length + projectsOf(c.id).filter(isLiveStatus).reduce((n, p) => n + attention(p, {projectOnly:true}).filter(x => x.tone === "warn").length, 0);
   const ll = lastLogDate(c.id);
+  const projs = projectsOf(c.id).filter(isLiveStatus);
   return `<button type="button" class="ccard cc-${c.color||0}" data-c="${esc(c.id)}">
     <div class="hd">${avatar(c)}<div style="min-width:0"><h3>${esc(c.name)}${c.sample ? `<span class="sample-tag">Sample</span>` : ""}</h3><div class="sub">${esc([c.type, c.status, (c.platforms||[]).join(", ")].filter(Boolean).join(" · "))}</div></div></div>
     ${s && s.state !== "nodata" ? `<div><div class="ln"><span>${esc(g.platform)}: <b>${fmtN(s.now)}</b> / ${fmtN(s.target)}</span><span class="${s.state === "behind" || s.state === "missed" ? "flag" : "flag ok"}">${{behind:"Behind pace", onpace:"On pace", reached:"Goal reached", missed:"Goal date passed"}[s.state]}</span></div>
       <div class="bar"><span style="width:${Math.round(s.progress*100)}%"></span></div></div>` : `<div class="ln"><span class="muted">${g ? "Log followers to track the goal" : "No growth goal yet"}</span></div>`}
     <div class="ln"><span>This week</span><span><b>${f.filled}</b> planned${f.open ? ` · <span class="flag">${f.open} open</span>` : ""}</span></div>
+    <div class="ln"><span>Projects</span><span>${projs.length ? projs.slice(0, 2).map(p => esc(p.name)).join(", ") + (projs.length > 2 ? ` +${projs.length - 2}` : "") : `<span class="muted">None active</span>`}</span></div>
     <div class="ln"><span>Next shoot</span><span>${next ? esc(shortDate(next.shootDate)) : `<span class="muted">None booked</span>`}</span></div>
     <div class="ln"><span>Followers logged</span><span>${ll ? (daysBetween(ll, today()) === 0 ? "Today" : plural(daysBetween(ll, today()), "day") + " ago") : `<span class="muted">Never</span>`}</span></div>
     ${warn ? `<div class="flag">${plural(warn, "thing")} need${warn === 1 ? "s" : ""} attention</div>` : ""}
   </button>`;
 }
-
-/* pick a client for a new post */
-function renderPick(){
-  setHeader({eyebrow:"Plan a post", title:"Which client?", back:true});
-  $("#view").innerHTML = `<ul class="picker">${liveClients().map(c => `<li><button type="button" class="cc-${c.color||0}" data-c="${esc(c.id)}">${avatar(c)}${esc(c.name)}</button></li>`).join("")}</ul>`;
-  $$("[data-c]").forEach(b => b.onclick = () => go({name:"post", id:"", clientId:b.dataset.c, isNew:true}, {replace:true}));
+function projectCard(w){
+  const dl = delivOf(w.id), done = dl.filter(x => x.status === "Delivered").length;
+  const cd = countdown(w);
+  const tg = (w.targets || [])[0], ts = tg ? targetState(w, tg) : null;
+  const warn = attention(w, {projectOnly: !!parentOf(w)}).filter(x => x.tone === "warn").length;
+  return `<button type="button" class="ccard pcard cc-${w.color||0}" data-c="${esc(w.id)}">
+    <div class="hd">${avatar(w)}<div style="min-width:0"><h3>${esc(w.name)}${w.sample ? `<span class="sample-tag">Sample</span>` : ""}</h3><div class="sub">${esc([ptype(w)?.label || "Project", parentOf(w) ? "for " + parentOf(w).name : "Standalone"].join(" · "))}</div></div>
+      ${cd ? `<div class="cd"><b>${cd.n}</b><span>${esc(cd.label)}</span></div>` : ""}</div>
+    <div class="ln"><span>${esc(w.status)}</span><span>${esc(w.phase || "")}</span></div>
+    ${dl.length ? `<div><div class="ln"><span>Deliverables</span><span><b>${done}</b> / ${dl.length}</span></div><div class="bar"><span style="width:${Math.round(done / dl.length * 100)}%"></span></div></div>` : ""}
+    ${ts && ts.state !== "nodata" ? `<div class="ln"><span>${esc(metricLabel(tg))}</span><span>${ts.show(ts.actual)} / ${ts.show(ts.target)}</span></div>` : ""}
+    <div class="ln"><span>Dates</span><span>${esc([w.startDate && fmtDate(w.startDate), w.endDate && fmtDate(w.endDate)].filter(Boolean).join(" – ") || "Not set")}</span></div>
+    ${warn ? `<div class="flag">${plural(warn, "thing")} need${warn === 1 ? "s" : ""} attention</div>` : ""}
+  </button>`;
 }
 
+/* pick a client for a new post (kept for old links) */
+function renderPick(){ route = {name:"post", id:"", clientId:"", isNew:true}; history.replaceState(route, ""); renderPost(); }
+
 /* =====================================================================
-   NEW CLIENT: creates the project from the baseline template
+   ADD: new client, project for an existing client, project for a new
+   client, or a standalone project
    ===================================================================== */
+const MODES = [
+  ["client","New client","An account you’ll manage and grow over time. Starts from the client baseline: pillars, weekly schedule, ideas, strategy docs."],
+  ["project-existing","Project for an existing client","A campaign, event, series, collab, shoot or holiday promo for a client you already have. It uses that client’s platforms, pillars and follower log."],
+  ["project-new","Project for a new client","Add the client and their first project in one go."],
+  ["standalone","Standalone project","No client: your own channel, a personal series, a one-off job. It gets its own platforms and follower tracking."]];
 function renderNewClient(){
+  const mode = route.mode || (route.from ? "client" : null);
+  if (!mode) {
+    setHeader({eyebrow:"Add", title:"What are you setting up?", back:true});
+    $("#view").innerHTML = `<ul class="picker modes">${MODES.map(([k, l, d]) => `<li><button type="button" data-m="${k}"${k === "project-existing" && !D.clients.some(c => !isProject(c)) ? " disabled" : ""}><span class="mi">${k === "client" ? "◎" : k === "standalone" ? "◇" : "▣"}</span><span><b>${l}</b><span class="muted small">${d}</span></span></button></li>`).join("")}</ul>`;
+    $$("[data-m]").forEach(b => b.onclick = () => go({name:"newClient", mode:b.dataset.m, parent:route.parent}, {replace:true}));
+    return;
+  }
+  if (mode === "client") return renderClientForm();
+  renderProjectForm(mode);
+}
+const platRows = (sel, handles = {}) => PLATFORM_GROUPS.map(g => `<div class="plat-row"><label class="check"><input type="checkbox" name="pl" value="${esc(g)}" ${sel.includes(g)?"checked":""}>${esc(g)}</label><input type="text" name="h-${esc(g)}" value="${esc(handles[g]||"")}" placeholder="@handle" aria-label="${esc(g)} handle" autocapitalize="off" spellcheck="false" ${sel.includes(g)?"":"disabled"}></div>`).join("");
+const colorRow = (id, color) => `<div class="colors" id="${id}">${Array.from({length:8}, (_, i) => `<button type="button" class="cc-${i}" data-col="${i}" aria-label="Color ${i+1}" aria-pressed="${i===color}"></button>`).join("")}</div>`;
+function bindColors(id, set){ $$(`#${id} button`).forEach(b => b.onclick = () => { set(Number(b.dataset.col)); dirty = true; $$(`#${id} button`).forEach(x => x.setAttribute("aria-pressed", String(x === b))); }); }
+function bindPlats(f){ $$('input[name="pl"]', f).forEach(cb => cb.onchange = () => { f.elements["h-" + cb.value].disabled = !cb.checked; dirty = true; }); }
+const readPlats = fd => { const platforms = fd.getAll("pl"); return {platforms, handles:Object.fromEntries(platforms.map(g => [g, (fd.get("h-" + g) || "").trim()]).filter(([, h]) => h))}; };
+
+function renderClientForm(){
   const src = route.from ? C(route.from) : null;
-  setHeader({eyebrow: src ? "New project from " + src.name : "New project", title:"Add a client", back:true});
+  setHeader({eyebrow: src ? "New client from " + src.name : "New client", title:"Add a client", back:true});
   let color = D.clients.length % 8;
   const defPl = src ? (src.platforms || []) : B.platforms;
   $("#view").innerHTML = `<form class="item-f" id="ncF" data-main novalidate>
@@ -376,35 +505,92 @@ function renderNewClient(){
       <div class="f"><label for="nc-type">Type</label><select id="nc-type" name="type">${CLIENT_TYPES.map(t => `<option>${t}</option>`).join("")}</select></div>
       <div class="f"><label for="nc-status">Status</label><select id="nc-status" name="status">${CLIENT_STATUSES.slice(0,3).map(t => `<option ${t==="Onboarding"?"selected":""}>${t}</option>`).join("")}</select></div>
       <div class="f"><label for="nc-start">Start date</label><input id="nc-start" name="startDate" type="date" value="${today()}"></div>
-      <div class="f wide"><span class="flabel">Color</span><div class="colors" id="ncColors">${Array.from({length:8}, (_, i) => `<button type="button" class="cc-${i}" data-col="${i}" aria-label="Color ${i+1}" aria-pressed="${i===color}"></button>`).join("")}</div></div>
+      <div class="f wide"><span class="flabel">Color</span>${colorRow("ncColors", color)}</div>
     </div></section>
-    <section class="sec"><h2 class="sec-h">Platforms</h2><div class="plats">${PLATFORM_GROUPS.map(g => `<div class="plat-row"><label class="check"><input type="checkbox" name="pl" value="${esc(g)}" ${defPl.includes(g)?"checked":""}>${esc(g)}</label><input type="text" name="h-${esc(g)}" placeholder="@handle" aria-label="${esc(g)} handle" autocapitalize="off" spellcheck="false" ${defPl.includes(g)?"":"disabled"}></div>`).join("")}</div></section>
-    <p class="muted small" style="margin:14px 2px">${src ? `The project copies ${esc(src.name)}’s pillars, series, posting schedule and strategy docs, plus the baseline starter ideas. Posts, results and goals aren’t copied.` : ""}${src ? "" : `The project starts from the baseline: ${B.pillars.length} content pillars, a ${B.template.length}-slot weekly posting schedule, ${B.ideas.length} starter ideas, and Strategy, Brand guide and Onboarding docs. Change any of it in the client’s Setup.`}</p>
-    <div class="formbar"><span class="msg" id="ncMsg"></span><button class="btn ghost" type="button" id="ncCancel">Cancel</button><button class="btn primary" type="submit">Create project</button></div></form>`;
+    <section class="sec"><h2 class="sec-h">Platforms</h2><div class="plats">${platRows(defPl)}</div></section>
+    <p class="muted small" style="margin:14px 2px">${src ? `Copies ${esc(src.name)}’s pillars, series, posting schedule and strategy docs, plus the baseline starter ideas. Posts, results and goals aren’t copied.` : `Starts from the client baseline: ${B.pillars.length} content pillars, a ${B.template.length}-slot weekly posting schedule, ${B.ideas.length} starter ideas, and Strategy, Brand guide and Onboarding docs. Change any of it in Setup.`}</p>
+    <div class="formbar"><span class="msg" id="ncMsg"></span><button class="btn ghost" type="button" id="ncCancel">Cancel</button><button class="btn primary" type="submit">Create client</button></div></form>`;
   const f = $("#ncF");
   f.addEventListener("input", () => dirty = true);
-  $$("#ncColors button").forEach(b => b.onclick = () => { color = Number(b.dataset.col); $$("#ncColors button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
-  $$('input[name="pl"]', f).forEach(cb => cb.onchange = () => { f.elements["h-" + cb.value].disabled = !cb.checked; });
+  bindColors("ncColors", v => color = v); bindPlats(f);
   $("#ncCancel").onclick = () => { dirty = false; history.back(); };
   f.onsubmit = async ev => {
     ev.preventDefault();
     const fd = new FormData(f), name = (fd.get("name") || "").trim();
     if (!name) { $("#ncMsg").textContent = "Give the client a name."; $("#nc-name").focus(); return; }
-    const platforms = fd.getAll("pl");
-    const handles = Object.fromEntries(platforms.map(g => [g, (fd.get("h-" + g) || "").trim()]).filter(([, h]) => h));
-    const c = await createClient({name, type:fd.get("type"), status:fd.get("status"), startDate:fd.get("startDate"), color, platforms, handles, from:src});
-    dirty = false; toast("Project created from the baseline.");
+    const c = await createClient({name, type:fd.get("type"), status:fd.get("status"), startDate:fd.get("startDate"), color, ...readPlats(fd), from:src});
+    dirty = false; toast("Client created from the baseline.");
     go({name:"client", id:c.id, sub:"today"}, {replace:true});
   };
   setTimeout(() => $("#nc-name").focus(), 50);
 }
+
+function renderProjectForm(mode){
+  const clients = D.clients.filter(c => !isProject(c) && c.status !== "Archived").sort(byName);
+  const parent0 = mode === "project-existing" ? (C(route.parent) && !isProject(C(route.parent)) ? route.parent : clients[0]?.id) : "";
+  setHeader({eyebrow: MODES.find(m => m[0] === mode)[1], title:"New project", back:true});
+  let color = D.clients.length % 8, ccolor = (D.clients.length + 3) % 8;
+  const tpls = D.templates.slice().sort(byName);
+  const t0 = today(), d = k => isoOf(addDays(new Date(), k));
+  $("#view").innerHTML = `<form class="item-f" id="npF" data-main novalidate>
+    ${mode === "project-new" ? `<section class="sec"><h2 class="sec-h">New client</h2><div class="fg">
+      <div class="f wide"><label for="np-cname">Business name</label><input id="np-cname" name="cname" autocomplete="off"></div>
+      <div class="f"><label for="np-ctype">Type</label><select id="np-ctype" name="ctype">${CLIENT_TYPES.map(t => `<option>${t}</option>`).join("")}</select></div>
+      <div class="f wide"><span class="flabel">Client color</span>${colorRow("npCColors", ccolor)}</div></div>
+      <h3 class="sub-h">Platforms</h3><div class="plats">${platRows(B.platforms)}</div></section>` : ""}
+    ${mode === "project-existing" ? `<section class="sec"><h2 class="sec-h">Client</h2><div class="f wide"><label for="np-parent">Which client is this for?</label><select id="np-parent" name="parentId">${clients.map(c => `<option value="${esc(c.id)}" ${c.id===parent0?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div>
+      <p class="muted small" style="margin:8px 0 0">The project uses this client’s platforms, pillars and follower log, and its posts show on the client’s calendar too.</p></section>` : ""}
+    <section class="sec"><h2 class="sec-h">Project</h2><div class="fg">
+      <div class="f wide"><label for="np-name">Project name</label><input id="np-name" name="name" autocomplete="off" placeholder="e.g. NYE 2027 promo"></div>
+      <div class="f wide"><span class="flabel">Project type</span><div class="ptypes" id="ptypes">${PT().map((t, i) => `<label class="ptype"><input type="radio" name="ptype" value="${t.key}" ${i===0?"checked":""}><span><b>${esc(t.label)}</b><span class="muted small">${esc(t.blurb)}</span></span></label>`).join("")}</div></div>
+      ${tpls.length ? `<div class="f wide"><label for="np-tpl">Start from</label><select id="np-tpl" name="templateId"><option value="">The project type’s baseline</option>${tpls.map(x => `<option value="${esc(x.id)}">Your template: ${esc(x.name)} (${esc(PT().find(t => t.key === x.projectType)?.label || "")})</option>`).join("")}</select></div>` : ""}
+      <div class="f"><label for="np-start">Start</label><input id="np-start" name="startDate" type="date" value="${t0}"></div>
+      <div class="f"><label for="np-launch">Go-live</label><input id="np-launch" name="launchDate" type="date" value="${d(14)}"></div>
+      <div class="f"><label for="np-end">End</label><input id="np-end" name="endDate" type="date" value="${d(28)}"></div>
+      <div class="f"><label for="np-status">Status</label><select id="np-status" name="status">${PROJECT_STATUSES.slice(0,2).map(s => `<option>${s}</option>`).join("")}</select></div>
+      <div class="f wide"><span class="flabel">Color</span>${colorRow("npColors", color)}</div></div>
+      <p class="muted small" style="margin:10px 0 0" id="npHint"></p></section>
+    ${mode === "standalone" ? `<section class="sec"><h2 class="sec-h">Platforms</h2><div class="plats">${platRows(["Instagram","TikTok"])}</div><p class="muted small" style="margin:10px 0 0">A standalone project keeps its own follower log, so you can see how it performed.</p></section>` : ""}
+    <div class="formbar"><span class="msg" id="npMsg"></span><button class="btn ghost" type="button" id="npCancel">Cancel</button><button class="btn primary" type="submit">Create project</button></div></form>`;
+  const f = $("#npF");
+  f.addEventListener("input", () => dirty = true);
+  bindColors("npColors", v => color = v); if ($("#npCColors")) bindColors("npCColors", v => ccolor = v); bindPlats(f);
+  const hint = () => {
+    const tplId = $("#np-tpl")?.value, tpl = tplId && D.templates.find(x => x.id === tplId);
+    const t = PT().find(x => x.key === (tpl ? tpl.projectType : f.elements.ptype.value));
+    if (tpl) { $$('input[name="ptype"]', f).forEach(r => { r.checked = r.value === tpl.projectType; r.disabled = true; }); }
+    else $$('input[name="ptype"]', f).forEach(r => r.disabled = false);
+    const src = tpl || t;
+    $("#npHint").textContent = `Starts with ${plural((src.deliverables||[]).length, "deliverable")} dated from your start and go-live dates, ${plural((src.targets||[]).length, "target")}, ${plural((src.ideas||[]).length, "starter idea")}, a project brief and ${tpl ? "the template’s documents" : (/^[aeiou]/i.test(t.extra.title) ? "an " : "a ") + t.extra.title.toLowerCase()}.`;
+  };
+  f.addEventListener("change", hint); hint();
+  $("#npCancel").onclick = () => { dirty = false; history.back(); };
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const fd = new FormData(f), name = (fd.get("name") || "").trim(), msg = $("#npMsg");
+    if (mode === "project-new" && !(fd.get("cname") || "").trim()) { msg.textContent = "Give the client a name."; $("#np-cname").focus(); return; }
+    if (mode === "project-existing" && !fd.get("parentId")) { msg.textContent = "Choose a client."; return; }
+    if (!name) { msg.textContent = "Give the project a name."; $("#np-name").focus(); return; }
+    const [s0, l0, e0] = ["startDate","launchDate","endDate"].map(k => fd.get(k));
+    if ((l0 && s0 && l0 < s0) || (e0 && (l0 || s0) && e0 < (l0 || s0))) { msg.textContent = "Dates go start → go-live → end."; return; }
+    let parentId = fd.get("parentId") || "";
+    if (mode === "project-new") { const c = await createClient({name:fd.get("cname").trim(), type:fd.get("ctype"), status:"Onboarding", startDate:today(), color:ccolor, ...readPlats(fd)}); parentId = c.id; }
+    const tplId = fd.get("templateId") || "", tpl = tplId && D.templates.find(x => x.id === tplId);
+    const w = await createProject({name, parentId, projectType: tpl ? tpl.projectType : (fd.get("ptype") || "campaign"), templateId:tplId, startDate:s0, launchDate:l0, endDate:e0, status:fd.get("status"), color,
+      ...(mode === "standalone" ? readPlats(fd) : {})});
+    dirty = false; toast(mode === "project-new" ? "Client and project created." : "Project created.");
+    go({name:"client", id:w.id, sub:"today"}, {replace:true});
+  };
+  setTimeout(() => (mode === "project-new" ? $("#np-cname") : $("#np-name")).focus(), 50);
+}
+
 async function createClient(fields){
   const sub = s => String(s).replace(/\{\{name\}\}/g, fields.name);
   const platforms = fields.platforms || [];
   const fmts = platforms.flatMap(g => FORMATS[g] || []);
   const src = fields.from;
   const template = (src ? src.template || [] : B.template).filter(s => fmts.includes(s.platform)).map(s => ({...s}));
-  const c = await save("clients", {id:uid(), name:fields.name, type:fields.type || "", status:fields.status || "Active", startDate:fields.startDate || today(), color:fields.color ?? 0,
+  const c = await save("clients", {id:uid(), kind:"client", name:fields.name, type:fields.type || "", status:fields.status || "Active", startDate:fields.startDate || today(), color:fields.color ?? 0,
     platforms, handles:fields.handles || {}, contactName:"", contactEmail:"", contactPhone:"", website:"", location:"", notes:"",
     pillars:[...(src ? src.pillars || [] : B.pillars)], series:[...(src ? src.series || [] : B.series)], template, goals:[], baselineVersion:B.version, sample:!!fields.sample});
   for (const x of B.ideas) await save("ideas", {id:uid(), clientId:c.id, pillar: src && !(c.pillars||[]).includes(x.pillar) ? "" : x.pillar, title:sub(x.title), format:x.format, hook:sub(x.hook), notes:"", used:0});
@@ -414,26 +600,203 @@ async function createClient(fields){
   else for (const d of B.docs) await save("docs", {id:uid(), clientId:c.id, key:d.key, title:d.title, markdown:sub(d.markdown)});
   return c;
 }
+/* a new project from its type's baseline or from one of your saved templates */
+async function createProject(f){
+  const parent = f.parentId ? C(f.parentId) : null;
+  const tpl = f.templateId ? D.templates.find(x => x.id === f.templateId) : null;
+  const type = PT().find(t => t.key === f.projectType) || PT()[0];
+  const src = tpl || type;
+  const platforms = parent ? [...(parent.platforms || [])] : (f.platforms || []);
+  const fmts = platforms.flatMap(g => FORMATS[g] || []);
+  const w = await save("clients", {id:uid(), kind:"project", parentId: parent ? parent.id : "", projectType:type.key, name:f.name, status:f.status || "Planning", phase:"Pre-production",
+    startDate:f.startDate || today(), launchDate:f.launchDate || "", endDate:f.endDate || "", color:f.color ?? 0,
+    platforms, handles: parent ? {...(parent.handles || {})} : (f.handles || {}), pillars:[...((tpl && tpl.pillars) || (parent ? parent.pillars : B.pillars) || [])], series: parent ? [...(parent.series || [])] : [],
+    template:(src.slots || []).filter(s => fmts.includes(s.platform)).map(s => ({...s})),
+    targets:(src.targets || []).map(t => ({id:uid(), metric:t.metric, label:t.label || "", target:t.target, actual:null})),
+    goals:[], notes:"", templateFrom: tpl ? tpl.id : "", sample:!!f.sample});
+  const vars = projVars(w), sub = x => fillVars(x, vars);
+  const base = from => from === "launch" ? (w.launchDate || w.startDate) : from === "end" ? (w.endDate || w.launchDate || w.startDate) : w.startDate;
+  for (const x of (src.deliverables || [])) { const b = base(x.from); await save("deliverables", {id:uid(), clientId:w.id, name:sub(x.name), format:x.format || "", due: b ? isoOf(addDays(dateOf(b), Number(x.days) || 0)) : "", status:"To do", link:"", notes:""}); }
+  for (const x of (src.ideas || [])) await save("ideas", {id:uid(), clientId:w.id, pillar:(w.pillars || []).includes(x.pillar) ? x.pillar : "", title:sub(x.title), format:x.format || "", hook:sub(x.hook), notes:sub(x.notes || ""), used:0});
+  const docs = tpl ? tpl.docs : [{key:"brief", title:"Brief", markdown:window.CHQ_BRIEF}, type.extra];
+  for (const d of docs) await save("docs", {id:uid(), clientId:w.id, key:d.key, title:d.title, markdown:sub(d.markdown)});
+  return w;
+}
 
 /* =====================================================================
    CLIENT WORKSPACE: the same baseline window for every client
    ===================================================================== */
 const SUBS = [["today","Today"],["calendar","Calendar"],["ideas","Ideas"],["results","Results"],["strategy","Strategy"],["setup","Setup"]];
+const PSUBS = [["today","Overview"],["calendar","Calendar"],["deliverables","Deliverables"],["ideas","Ideas"],["results","Results"],["strategy","Brief"],["setup","Setup"]];
+const subsFor = w => isProject(w) ? PSUBS : SUBS;
 let weekOffset = 0, calMode = "month";
 let calMonth = (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); })();
+let lastWs = null;
 
 function renderClient(){
   const c = C(route.id);
   if (!c) { route = {name:"clients"}; history.replaceState(route, ""); return renderClients(); }
-  const sub = route.sub || "today";
+  if (lastWs !== c.id) { lastWs = c.id; docKey = isProject(c) ? "brief" : "strategy"; }
+  const subs = subsFor(c);
+  const sub = subs.some(x => x[0] === route.sub) ? route.sub : "today";
   const others = liveClients();
   if (!others.find(x => x.id === c.id)) others.push(c);
-  setHeader({eyebrow: [c.type, c.status !== "Active" ? c.status : ""].filter(Boolean).join(" · ") || "Client", titleHTML: avatar(c) + esc(c.name), back:true,
-    actions: others.length > 1 && isWide() ? `<select class="switch" id="swC" aria-label="Switch client">${others.map(o => `<option value="${esc(o.id)}" ${o.id===c.id?"selected":""}>${esc(o.name)}</option>`).join("")}</select>` : ""});
-  if ($("#swC")) $("#swC").onchange = e => go({name:"client", id:e.target.value, sub});
-  $("#view").innerHTML = `<div class="plan-nav" role="tablist" aria-label="${esc(c.name)}">${SUBS.map(([k,l]) => `<button type="button" role="tab" data-sub="${k}" aria-selected="${sub===k}">${l}</button>`).join("")}</div><div id="planBody"></div>`;
+  const par = parentOf(c);
+  const eyebrow = isProject(c) ? ["Project", ptype(c)?.label, par ? par.name : "Standalone", CLOSED.has(c.status) ? c.status : ""].filter(Boolean).join(" · ")
+    : [c.type, c.status !== "Active" ? c.status : ""].filter(Boolean).join(" · ") || "Client";
+  const opts = list => list.map(o => `<option value="${esc(o.id)}" ${o.id===c.id?"selected":""}>${esc(wsLabel(o))}</option>`).join("");
+  setHeader({eyebrow, titleHTML: avatar(c) + esc(c.name), back:true,
+    actions: others.length > 1 && isWide() ? `<select class="switch" id="swC" aria-label="Switch client or project"><optgroup label="Clients">${opts(others.filter(o => !isProject(o)))}</optgroup><optgroup label="Projects">${opts(others.filter(isProject))}</optgroup></select>` : ""});
+  if ($("#swC")) $("#swC").onchange = e => go({name:"client", id:e.target.value, sub:"today"});
+  $("#view").innerHTML = `${par ? `<p class="crumb"><button class="linkbtn" type="button" id="toParent">${avatar(par)}${esc(par.name)}</button> › ${esc(c.name)}</p>` : ""}<div class="plan-nav${subs.length > 6 ? " n7" : ""}" role="tablist" aria-label="${esc(c.name)}">${subs.map(([k,l]) => `<button type="button" role="tab" data-sub="${k}" aria-selected="${sub===k}">${l}</button>`).join("")}</div><div id="planBody"></div>`;
+  if ($("#toParent")) $("#toParent").onclick = () => go({name:"client", id:par.id, sub:"today"});
   $$(".plan-nav button").forEach(b => b.onclick = () => go({name:"client", id:c.id, sub:b.dataset.sub}, {replace:true}));
-  ({today:renderToday, calendar:renderCalendar, ideas:renderIdeas, results:renderResults, strategy:renderStrategy, setup:renderSetup}[sub] || renderToday)(c);
+  const proj = isProject(c);
+  ({today: proj ? renderOverview : renderToday, calendar:renderCalendar, deliverables:renderDeliverables, ideas:renderIdeas, results:renderResults, strategy:renderStrategy, setup: proj ? renderProjectSetup : renderSetup}[sub] || renderToday)(c);
+}
+
+/* shared: weekly follower log (clients and standalone projects) */
+function logForm(c){
+  const plats = c.platforms || [], ll = lastLogDate(c.id);
+  return plats.length ? `<form class="logf" id="logF">${plats.map(g => `<label>${esc(g)}<input type="number" inputmode="numeric" min="0" name="${esc(g)}" placeholder="${esc(latestM(c.id, g) ? String(latestM(c.id, g).followers) : "Followers")}"></label>`).join("")}
+      <button class="btn small primary" type="submit">Log</button></form>
+    <p class="muted small" style="margin:6px 0 0">${ll ? `Last logged ${esc(fmtDate(ll))}. ` : ""}Log once a week, same day each week.</p>` : `<p class="muted small">Turn on platforms in Setup to log followers.</p>`;
+}
+function bindLog(c, rerender){
+  if (!$("#logF")) return;
+  $("#logF").onsubmit = async ev => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target), t = today(); let n = 0;
+    for (const g of (c.platforms || [])) {
+      const v = num(fd.get(g)); if (v == null) continue;
+      const ex = D.metrics.find(m => m.clientId === c.id && m.platform === g && m.date === t);
+      await save("metrics", {...(ex || {id:uid(), clientId:c.id, platform:g, date:t}), followers:v}); n++;
+    }
+    if (!n) { $("input", ev.target)?.focus(); return; }
+    toast(`Logged ${plural(n, "platform")}.`); rerender();
+  };
+}
+function weekBlock(c, days){
+  const t = today();
+  return days.map(d => {
+    const ds = isoOf(d);
+    const rows = weekRows(c, ds).map(r => r.type === "open"
+      ? `<li class="slot open"><span class="tm">${esc(fmtTime(r.slot.time))}</span><span class="what"><span class="ti">${esc(r.slot.slot || r.slot.platform)}</span><span class="meta">${esc(r.slot.platform)} · open slot</span></span>
+        <button class="btn small ghost" type="button" data-fill='${esc(JSON.stringify({postDate:ds, time:r.slot.time, platform:r.slot.platform}))}'>Fill</button></li>`
+      : postRow(c, r.post, r.time));
+    return `<section class="day${ds===t?" is-today":""}"><h3>${DOW[d.getDay()]} <span class="muted">${d.toLocaleDateString(undefined,{month:"short", day:"numeric"})}</span></h3>
+      ${rows.length ? `<ul class="slots">${rows.join("")}</ul>` : `<p class="muted none">Nothing planned.</p>`}</section>`;
+  }).join("");
+}
+function targetRows(w){
+  const tg = w.targets || [];
+  if (!tg.length) return `<p class="muted small">No targets yet. Add them in <button class="linkbtn" type="button" data-sub="setup">Setup</button>.</p>`;
+  return tg.map(x => { const s = targetState(w, x);
+    const word = {reached:`<b class="ok">Reached</b>`, ontrack:`<b class="ok">On track</b>`, behind:`<b class="warn">Behind</b>`, pending:`<span class="muted">${s.actual ? Math.round(s.progress*100) + "% before go-live" : "Counts from go-live"}${w.launchDate ? " (" + esc(shortDate(w.launchDate)) + ")" : ""}</span>`, nodata: x.metric === "custom" ? `<span class="muted">Enter the actual in Results</span>` : `<span class="muted">No numbers yet</span>`}[s.state];
+    return `<div class="tg-row"><div class="ln"><span>${esc(metricLabel(x))}</span><span><b>${s.show(s.actual)}</b> / ${s.show(s.target)}</span></div>
+      <div class="bar"><span style="width:${Math.round(s.progress*100)}%"></span></div><p class="small" style="margin:3px 0 0">${word}</p></div>`; }).join("");
+}
+
+/* ---------- Project overview ---------- */
+function renderOverview(w){
+  const body = $("#planBody"), t = today();
+  const par = parentOf(w);
+  const mon = addDays(mondayOf(new Date()), weekOffset * 7);
+  const days = Array.from({length:7}, (_, i) => addDays(mon, i));
+  const cd = countdown(w);
+  const dl = delivOf(w.id), done = dl.filter(x => x.status === "Delivered").length;
+  const open = dl.filter(x => x.status !== "Delivered").slice(0, 5);
+  const attn = attention(w);
+  const fFrom = w.startDate || t, fTo = w.endDate && w.endDate < t ? w.endDate : t;
+  const gained = followersGained(w, fFrom, fTo);
+  const label = weekOffset === 0 ? "This week" : weekOffset === 1 ? "Next week" : weekOffset === -1 ? "Last week" : "Week of " + mon.toLocaleDateString(undefined,{month:"short", day:"numeric"});
+  const counts = Object.fromEntries(STATUSES.map(s => [s, 0])); postsOf(w.id).filter(p => !isShoot(p)).forEach(p => counts[p.status] = (counts[p.status]||0) + 1);
+  body.innerHTML = `<div class="today">
+    <div class="today-side">
+      <div class="card o1"><div class="proj-top">${cd ? `<div class="cd big"><b>${cd.n}</b><span>${esc(cd.label)}</span></div>` : ""}
+        <dl class="dates"><dt>Start</dt><dd>${esc(fmtDate(w.startDate) || "—")}</dd><dt>Go-live</dt><dd>${esc(fmtDate(w.launchDate) || "—")}</dd><dt>End</dt><dd>${esc(fmtDate(w.endDate) || "—")}</dd></dl></div>
+        <div class="label" style="margin-top:12px">Phase</div>
+        <div class="phases" role="group" aria-label="Phase">${PHASES.map(p => `<button type="button" data-phase="${esc(p)}" aria-pressed="${w.phase===p}">${esc(p)}</button>`).join("")}</div>
+        <p class="muted small" style="margin:8px 0 0">${esc(w.status)}${par ? ` · for <button class="linkbtn" type="button" id="ovParent">${esc(par.name)}</button>` : " · Standalone"}</p></div>
+      ${attn.length ? `<div class="card o3"><div class="label">Needs attention</div><ul class="ins" style="margin-top:8px">${attn.map(a => `<li class="t-${a.tone}">${a.id || a.sub ? `<button class="linkbtn" type="button" ${a.id ? `data-item="${esc(a.id)}"` : `data-sub="${esc(a.sub)}"`}>${a.text}</button>` : a.text}</li>`).join("")}</ul></div>` : ""}
+      <div class="card o2"><div class="label">Deliverables</div>
+        ${dl.length ? `<div class="ln" style="margin-top:6px"><span><b>${done}</b> of ${dl.length} delivered</span><span>${Math.round(done / dl.length * 100)}%</span></div><div class="bar"><span style="width:${Math.round(done / dl.length * 100)}%"></span></div>
+          <ul class="mini-list">${open.map(x => `<li><span class="${x.due && x.due < t ? "warn" : ""}">${esc(x.due ? shortDate(x.due) : "No date")}</span><b>${esc(x.name)}</b>${statusPill(x.status)}</li>`).join("")}</ul>` : `<p class="muted small">No deliverables yet.</p>`}
+        <p style="margin:8px 0 0"><button class="linkbtn small" type="button" data-sub="deliverables">All deliverables</button></p></div>
+      <div class="card o4"><div class="label">Targets</div><div style="margin-top:6px">${targetRows(w)}</div></div>
+      <div class="card goal o5"><div class="label">Followers</div>
+        ${gained != null ? `<div class="goal-n"><span class="big">${gained >= 0 ? "+" : ""}${fmtN(gained)}</span><span class="muted"> since ${esc(fmtDate(fFrom))}</span></div>` : ""}
+        ${par ? `<p class="muted small">Counted from ${esc(par.name)}’s follower log. <button class="linkbtn" type="button" id="ovLog">Log followers there</button>.</p>` : logForm(w)}</div>
+      <div class="card o5"><div class="label">Pipeline</div><div class="pipe">${STATUSES.filter(s => s !== "Idea").map(s => `<div><b>${counts[s]||0}</b><span>${s}</span></div>`).join("")}</div></div>
+    </div>
+    <div class="today-main">
+      <div class="wk-head"><h2>${label}</h2><div class="btnrow">
+        <button class="btn small ghost" type="button" id="wkPrev" aria-label="Previous week">‹</button>
+        ${weekOffset ? `<button class="btn small ghost" type="button" id="wkNow">This week</button>` : ""}
+        <button class="btn small ghost" type="button" id="wkNext" aria-label="Next week">›</button>
+        <button class="btn small" type="button" id="addPost">Plan a post</button></div></div>
+      <div class="week">${weekBlock(w, days)}</div>
+    </div></div>`;
+  $("#wkPrev").onclick = () => { weekOffset--; renderOverview(w); };
+  $("#wkNext").onclick = () => { weekOffset++; renderOverview(w); };
+  if ($("#wkNow")) $("#wkNow").onclick = () => { weekOffset = 0; renderOverview(w); };
+  $("#addPost").onclick = () => go({name:"post", id:"", clientId:w.id, isNew:true});
+  if ($("#ovParent")) $("#ovParent").onclick = () => go({name:"client", id:par.id, sub:"today"});
+  if ($("#ovLog")) $("#ovLog").onclick = () => go({name:"client", id:par.id, sub:"today"});
+  $$("[data-phase]", body).forEach(b => b.onclick = async () => {
+    w.phase = b.dataset.phase;
+    if (w.phase === "Live" && w.status === "Planning") w.status = "Active";
+    await save("clients", w); renderOverview(w);
+  });
+  $$("[data-fill]", body).forEach(b => b.onclick = () => go({name:"post", id:"", clientId:w.id, isNew:true, preset:JSON.parse(b.dataset.fill)}));
+  $$("[data-item]", body).forEach(b => b.onclick = () => openPost(b.dataset.item));
+  $$("[data-sub]", body).forEach(b => b.onclick = () => go({name:"client", id:w.id, sub:b.dataset.sub}, {replace:true}));
+  bindLog(w, () => renderOverview(w));
+}
+
+/* ---------- Deliverables ---------- */
+let delivShow = "open";
+function renderDeliverables(w){
+  const body = $("#planBody"), t = today();
+  const all = delivOf(w.id);
+  const list = all.filter(x => delivShow === "all" || x.status !== "Delivered");
+  const done = all.filter(x => x.status === "Delivered").length;
+  const fm = formatsOf(w);
+  body.innerHTML = `<div class="res-tools">
+      <div class="seg mini" role="group" aria-label="Show"><button type="button" data-show="open" aria-pressed="${delivShow==="open"}">Open</button><button type="button" data-show="all" aria-pressed="${delivShow==="all"}">All</button></div>
+      <span class="muted small">${done} of ${all.length} delivered</span><span style="flex:1"></span>
+      <details class="add-idea"><summary class="btn small primary">Add a deliverable</summary>
+        <form id="dlF" class="fg" style="margin-top:10px">
+          <div class="f wide"><label for="d-name">Name</label><input id="d-name" name="name" required placeholder="e.g. Recap Reel 30s"></div>
+          <div class="f"><label for="d-format">Format</label><input id="d-format" name="format" list="dlFormats" placeholder="Instagram Reel"><datalist id="dlFormats">${fm.concat(["Photos","Video 9:16","Design","Report"]).map(x => `<option value="${esc(x)}">`).join("")}</datalist></div>
+          <div class="f"><label for="d-due">Due</label><input id="d-due" name="due" type="date"></div>
+          <div class="f wide"><button class="btn primary" type="submit">Save</button></div></form></details></div>
+    ${all.length ? `<div class="bar" style="margin-bottom:12px"><span style="width:${Math.round(done / Math.max(1, all.length) * 100)}%"></span></div>` : ""}
+    ${list.length ? `<ul class="dl-list">${list.map(x => `<li class="dl${x.status === "Delivered" ? " done" : ""}${x.due && x.due < t && x.status !== "Delivered" ? " late" : ""}" data-id="${esc(x.id)}">
+        <div class="dl-main"><input class="dl-name" value="${esc(x.name)}" aria-label="Name"><span class="muted small">${esc(x.format || "")}</span></div>
+        <label class="dl-f">Due<input type="date" data-k="due" value="${esc(x.due || "")}"></label>
+        <label class="dl-f">Status<select data-k="status">${DELIV_STATUSES.map(s => `<option ${s===x.status?"selected":""}>${s}</option>`).join("")}</select></label>
+        <label class="dl-f wide">Link<input type="url" data-k="link" value="${esc(x.link || "")}" placeholder="Delivery or asset link"></label>
+        <div class="btnrow dl-act">${x.link ? `<a class="btn small ghost" href="${esc(x.link)}" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn small ghost" type="button" data-plan>Plan a post</button><button class="btn small ghost danger" type="button" data-del aria-label="Delete deliverable">Delete</button></div></li>`).join("")}</ul>`
+      : `<div class="empty"><p>${all.length ? "Everything is delivered." : "No deliverables yet. Add each asset the project owes: posts, photo sets, edits, reports."}</p></div>`}`;
+  $$("[data-show]", body).forEach(b => b.onclick = () => { delivShow = b.dataset.show; renderDeliverables(w); });
+  $("#dlF").onsubmit = async ev => {
+    ev.preventDefault(); const d = Object.fromEntries(new FormData(ev.target).entries());
+    if (!d.name.trim()) return;
+    await save("deliverables", {id:uid(), clientId:w.id, name:d.name.trim(), format:d.format, due:d.due, status:"To do", link:"", notes:""});
+    toast("Deliverable added."); renderDeliverables(w);
+  };
+  $$(".dl", body).forEach(li => {
+    const x = D.deliverables.find(r => r.id === li.dataset.id);
+    const upd = async (k, v, redraw) => { x[k] = v; if (k === "status" && v === "Delivered") x.deliveredAt = today(); await save("deliverables", x); if (redraw) renderDeliverables(w); };
+    $(".dl-name", li).onchange = e => e.target.value.trim() && upd("name", e.target.value.trim());
+    $$("[data-k]", li).forEach(i => i.onchange = () => upd(i.dataset.k, i.value, i.dataset.k !== "link"));
+    $("[data-plan]", li).onclick = () => {
+      const f = x.format || "", plat = fm.find(p => f && p.toLowerCase() === f.toLowerCase()) || fm.find(p => /reel/i.test(f) ? /Reel/.test(p) : /carousel/i.test(f) ? /Carousel/.test(p) : /stor/i.test(f) ? /Story/.test(p) : /tiktok/i.test(f) ? /TikTok/.test(p) : false) || fm[0] || "Shoot";
+      go({name:"post", id:"", clientId:w.id, isNew:true, preset:{title:x.name, platform:plat, postDate:x.due || "", status:"Planned"}});
+    };
+    $("[data-del]", li).onclick = async () => { const keep = await remove("deliverables", x.id); renderDeliverables(w); toast("Deliverable deleted.", {label:"Undo", run: async () => { await save("deliverables", keep); renderDeliverables(w); }}); };
+  });
 }
 
 /* ---------- Today ---------- */
@@ -452,20 +815,11 @@ function renderToday(c){
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(s.progress*100)}" aria-label="${esc(g.platform)} goal progress"><span style="width:${Math.round(s.progress*100)}%"></span></div>
       <p>${pace}</p>${s.perWeek != null && s.state !== "reached" && s.state !== "missed" ? `<p class="muted small">Needs about <b>${fmtN(s.perWeek)} a week</b>. Started at ${fmtN(s.start)} on ${esc(fmtDate(s.startDate))}.</p>` : ""}</div>`;
   }).join("") : `<p class="muted small" style="margin:4px 0 8px">No growth goal yet. Set one (e.g. 2,000 Instagram followers by March 31) and Today tracks the pace.</p><button class="btn small" type="button" id="setGoal">Set a goal</button>`;
-  const plats = c.platforms || [];
-  const ll = lastLogDate(c.id);
+  const projs = projectsOf(c.id).filter(isLiveStatus);
   const ins = insights(c).slice(0, 3);
   const attn = attention(c);
 
-  const weekHTML = days.map(d => {
-    const ds = isoOf(d);
-    const rows = weekRows(c, ds).map(r => r.type === "open"
-      ? `<li class="slot open"><span class="tm">${esc(fmtTime(r.slot.time))}</span><span class="what"><span class="ti">${esc(r.slot.slot || r.slot.platform)}</span><span class="meta">${esc(r.slot.platform)} · open slot</span></span>
-        <button class="btn small ghost" type="button" data-fill='${esc(JSON.stringify({postDate:ds, time:r.slot.time, platform:r.slot.platform}))}'>Fill</button></li>`
-      : postRow(c, r.post, r.time));
-    return `<section class="day${ds===t?" is-today":""}"><h3>${DOW[d.getDay()]} <span class="muted">${d.toLocaleDateString(undefined,{month:"short", day:"numeric"})}</span></h3>
-      ${rows.length ? `<ul class="slots">${rows.join("")}</ul>` : `<p class="muted none">Nothing planned.</p>`}</section>`;
-  }).join("");
+  const weekHTML = weekBlock(c, days);
 
   const shoot = postsOf(c.id).filter(p => isShoot(p) && p.shootDate >= t && p.status !== "Posted").sort((a,b) => a.shootDate.localeCompare(b.shootDate))[0];
   const counts = Object.fromEntries(STATUSES.map(s => [s, 0])); postsOf(c.id).filter(p => !isShoot(p)).forEach(p => counts[p.status] = (counts[p.status]||0) + 1);
@@ -474,9 +828,10 @@ function renderToday(c){
   body.innerHTML = `<div class="today">
     <div class="today-side">
       <div class="card goal o1">${goalHTML}
-        ${plats.length ? `<form class="logf" id="logF">${plats.map(g => `<label>${esc(g)}<input type="number" inputmode="numeric" min="0" name="${esc(g)}" placeholder="${esc(latestM(c.id, g) ? String(latestM(c.id, g).followers) : "Followers")}"></label>`).join("")}
-          <button class="btn small primary" type="submit">Log</button></form>
-        <p class="muted small" style="margin:6px 0 0">${ll ? `Last logged ${esc(fmtDate(ll))}. ` : ""}Log once a week, same day each week.</p>` : `<p class="muted small">Turn on platforms in Setup to log followers.</p>`}</div>
+        ${logForm(c)}</div>
+      <div class="card o2"><div class="label">Projects</div>
+        ${projs.length ? `<ul class="mini-list proj">${projs.map(p => { const cd = countdown(p); return `<li><button class="linkbtn" type="button" data-ws="${esc(p.id)}">${esc(p.name)}</button><span class="muted small">${esc([ptype(p)?.label, p.phase, cd ? cd.n + " " + cd.label : ""].filter(Boolean).join(" · "))}</span></li>`; }).join("")}</ul>` : `<p class="muted small" style="margin:4px 0 8px">No active projects. Campaigns, events, holiday promos and shoots for ${esc(c.name)} go here.</p>`}
+        <button class="btn small" type="button" id="newProj" style="margin-top:8px">New project</button></div>
       ${attn.length ? `<div class="card o3"><div class="label">Needs attention</div><ul class="ins" style="margin-top:8px">${attn.map(a => `<li class="t-${a.tone}">${a.id || a.sub ? `<button class="linkbtn" type="button" ${a.id ? `data-item="${esc(a.id)}"` : `data-sub="${esc(a.sub)}"`}>${a.text}</button>` : a.text}</li>`).join("")}</ul></div>` : ""}
       <div class="card o4"><div class="label">Next shoot</div>
         ${shoot ? `<h3 class="sh-t"><button class="linkbtn" type="button" data-item="${esc(shoot.id)}">${esc(shoot.title)}</button></h3><p class="muted small" style="margin:2px 0 8px">${esc(shortDate(shoot.shootDate))}${shoot.time ? " · " + esc(fmtTime(shoot.time)) : ""}${shoot.location ? " · " + esc(shoot.location) : ""}</p>${shoot.shotList ? `<p class="small" style="white-space:pre-wrap;margin:0">${esc(shoot.shotList)}</p>` : ""}`
@@ -503,22 +858,14 @@ function renderToday(c){
   $$("[data-fill]", body).forEach(b => b.onclick = () => go({name:"post", id:"", clientId:c.id, isNew:true, preset:JSON.parse(b.dataset.fill)}));
   $$("[data-item]", body).forEach(b => b.onclick = () => openPost(b.dataset.item));
   $$("[data-sub]", body).forEach(b => b.onclick = () => go({name:"client", id:c.id, sub:b.dataset.sub}, {replace:true}));
-  if ($("#logF")) $("#logF").onsubmit = async ev => {
-    ev.preventDefault();
-    const fd = new FormData(ev.target); let n = 0;
-    for (const g of plats) {
-      const v = num(fd.get(g)); if (v == null) continue;
-      const ex = D.metrics.find(m => m.clientId === c.id && m.platform === g && m.date === t);
-      await save("metrics", {...(ex || {id:uid(), clientId:c.id, platform:g, date:t}), followers:v}); n++;
-    }
-    if (!n) { $("input", ev.target)?.focus(); return; }
-    toast(`Logged ${plural(n, "platform")}.`); renderToday(c);
-  };
+  bindLog(c, () => renderToday(c));
+  $("#newProj").onclick = () => go({name:"newClient", mode:"project-existing", parent:c.id});
+  $$("[data-ws]", body).forEach(b => b.onclick = () => go({name:"client", id:b.dataset.ws, sub:"today"}));
 }
 function postRow(c, p, time, who){
   const shoot = isShoot(p);
   return `<li class="slot${shoot ? " shoot" : ""}${who ? " cc-" + (who.color||0) : ""}"><span class="tm">${esc(fmtTime(time) || (shoot ? "Shoot" : ""))}</span>
-    <button class="what" type="button" data-item="${esc(p.id)}">${who ? "" : pillarDot(c, p.pillar)}<span class="ti">${esc(p.title)}</span><span class="meta">${who ? `<span class="who">${esc(who.name)}</span> · ` : ""}${esc(shoot ? "Shoot day" + (p.location ? " · " + p.location : "") : p.platform)}${p.series ? " · " + esc(p.series) : ""}</span></button>
+    <button class="what" type="button" data-item="${esc(p.id)}">${who ? "" : pillarDot(c, p.pillar)}<span class="ti">${esc(p.title)}</span><span class="meta">${who ? `<span class="who">${esc(who.name)}</span> · ` : ""}${esc(shoot ? "Shoot day" + (p.location ? " · " + p.location : "") : p.platform)}${p.projectId && p.projectId !== c.id && C(p.projectId) ? ` · <span class="pj">${esc(C(p.projectId).name)}</span>` : ""}${p.series ? " · " + esc(p.series) : ""}</span></button>
     ${statusPill(p.status)}</li>`;
 }
 
@@ -577,8 +924,9 @@ function renderPost(){
   const p = existing ? clone(existing) : Object.assign({id:uid(), clientId:c ? c.id : "", title:"", pillar:"", series:"", platform:fmts[0] || "Shoot", status:"Planned", shootDate:"", postDate:"", time:"", location:"",
     hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:""}, preset);
   const shoot = isShoot(p);
-  const clientChoices = liveClients().concat(c && c.status === "Archived" ? [c] : []);
-  setHeader({eyebrow: (c ? c.name : "Choose a client") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post"), title: p.title || (shoot ? "New shoot" : "New post"), back:true});
+  const clientChoices = liveClients().concat(c && CLOSED.has(c.status) ? [c] : []);
+  const chOpts = list => list.map(x => `<option value="${esc(x.id)}" ${c && x.id === c.id ? "selected" : ""}>${esc(wsLabel(x))}</option>`).join("");
+  setHeader({eyebrow: (c ? wsLabel(c) : "Choose a client or project") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post"), title: p.title || (shoot ? "New shoot" : "New post"), back:true});
   const opt = (list, val, blank) => (blank != null ? `<option value="">${blank}</option>` : "") + list.map(o => `<option ${o===val?"selected":""}>${esc(o)}</option>`).join("");
   const sections = [["pl-idea","Idea"],["pl-dates","Dates"],["pl-shots","Shot list"],["pl-copy","Script & caption"],["pl-approve","Assets & approval"],["pl-results","Results"]];
   $("#view").innerHTML = `<form class="item-f planner" id="itF" data-main novalidate>
@@ -586,7 +934,7 @@ function renderPost(){
     <div class="pl-body">
     <section class="sec" id="pl-idea"><h2 class="sec-h">Content idea</h2>
       <div class="fg">
-        <div class="f wide"><label for="i-client">Client</label><select id="i-client" name="clientId">${c ? "" : `<option value="" selected disabled>Choose a client</option>`}${clientChoices.map(x => `<option value="${esc(x.id)}" ${c && x.id === c.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
+        <div class="f wide"><label for="i-client">Client / project</label><select id="i-client" name="clientId">${c ? "" : `<option value="" selected disabled>Choose a client or project</option>`}<optgroup label="Clients">${chOpts(clientChoices.filter(x => !isProject(x)))}</optgroup>${clientChoices.some(isProject) ? `<optgroup label="Projects">${chOpts(clientChoices.filter(isProject).sort((a,b) => wsLabel(a).localeCompare(wsLabel(b))))}</optgroup>` : ""}</select></div>
         <div class="f wide"><label for="i-title">Title</label><input id="i-title" name="title" value="${esc(p.title)}" placeholder="e.g. Friday night in 30 seconds" autocomplete="off"></div>
         <div class="f"><label for="i-platform">Platform</label><select id="i-platform" name="platform"></select></div>
         <div class="f"><label for="i-status">Status</label><select id="i-status" name="status">${opt(STATUSES, p.status)}</select></div>
@@ -636,7 +984,7 @@ function renderPost(){
     const pills = c ? (c.pillars || []).filter(Boolean) : [];
     $("#i-pillar").innerHTML = opt(pills.concat(pi && !pills.includes(pi) ? [pi] : []), pi, "None");
     $("#seriesList").innerHTML = (c?.series || []).map(x => `<option value="${esc(x)}">`).join("");
-    $("#eyebrow").textContent = (c ? c.name : "Choose a client") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post");
+    $("#eyebrow").textContent = (c ? wsLabel(c) : "Choose a client or project") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post");
   };
   fillLists();
   $("#i-client").onchange = e => {
@@ -668,14 +1016,16 @@ function renderPost(){
   f.onsubmit = async ev => {
     ev.preventDefault();
     const data = Object.fromEntries(new FormData(f).entries());
-    if (!c) { $("#itMsg").textContent = "Choose a client."; $("#i-client").focus(); return; }
+    if (!c) { $("#itMsg").textContent = "Choose a client or project."; $("#i-client").focus(); return; }
     if (!data.title.trim()) { $("#itMsg").textContent = "Give it a title."; $("#i-title").focus(); return; }
-    data.clientId = c.id;
+    // a project's post also belongs to its client, so it fills the client's slots and counts in its results
+    data.clientId = parentOf(c) ? parentOf(c).id : c.id;
+    data.projectId = isProject(c) ? c.id : "";
     Object.assign(p, data, {title:data.title.trim()});
     for (const [k] of NUMS) p[k] = num(data[k]);
     if (!existing && fromIdea) { const idea = D.ideas.find(x => x.id === fromIdea); if (idea) { idea.used = (idea.used || 0) + 1; await save("ideas", idea); } }
     await save("posts", p); dirty = false; setKV("lastClient", c.id);
-    toast(existing ? "Saved." : `Added to ${c.name}’s calendar.`);
+    toast(existing ? "Saved." : `Added to ${wsLabel(c)}.`);
     history.length > 1 ? history.back() : go({name:"client", id:c.id, sub:"today"});
   };
   if (focus === "results") setTimeout(() => $("#pl-results")?.scrollIntoView({block:"start"}), 50);
@@ -733,27 +1083,29 @@ function renderIdeas(c){
 let resPeriod = 30, resPlat = "";
 function renderResults(c){
   const body = $("#planBody"), t = today();
-  const inPeriod = p => p.postDate && daysBetween(p.postDate, t) >= 0 && (resPeriod === 0 || daysBetween(p.postDate, t) < resPeriod);
+  const proj = isProject(c), per = proj ? 0 : resPeriod;
+  const inPeriod = p => p.postDate && daysBetween(p.postDate, t) >= 0 && (per === 0 || daysBetween(p.postDate, t) < per);
   const posted = postsOf(c.id).filter(p => !isShoot(p) && p.status === "Posted" && (!resPlat || groupOf(p.platform) === resPlat)).sort((a,b) => (b.postDate||"").localeCompare(a.postDate||""));
   const period = posted.filter(inPeriod);
   const scored = period.filter(p => erOf(p) != null);
   const reach = period.reduce((s, p) => s + (num(p.reach) || num(p.views) || 0), 0);
   const plats = c.platforms || [];
-  const since = resPeriod ? isoOf(addDays(dateOf(t), -resPeriod)) : null;
-  const gained = plats.filter(g => !resPlat || g === resPlat).reduce((s, g) => { const l = latestM(c.id, g); const s0 = since ? (valueAt(c.id, g, since) || mOf(c.id, g)[0]) : mOf(c.id, g)[0]; return l && s0 ? s + (num(l.followers) - num(s0.followers)) : s; }, 0);
+  const since = per ? isoOf(addDays(dateOf(t), -per)) : null;
+  const pFrom = c.startDate || t, pTo = c.endDate && c.endDate < t ? c.endDate : t;
+  const gained = proj ? followersGained(c, pFrom, pTo) : plats.filter(g => !resPlat || g === resPlat).reduce((s, g) => { const l = latestM(c.id, g); const s0 = since ? (valueAt(c.id, g, since) || mOf(c.id, g)[0]) : mOf(c.id, g)[0]; return l && s0 ? s + (num(l.followers) - num(s0.followers)) : s; }, 0);
   const ins = insights(c);
   const top = scored.slice().sort((a,b) => erOf(b) - erOf(a)).slice(0, 5);
   const byPillar = {}; scored.forEach(p => { const k = p.pillar || "No pillar"; (byPillar[k] = byPillar[k] || []).push(erOf(p)); });
   body.innerHTML = `<div class="res-tools">
-      <div class="seg mini" role="group" aria-label="Period">${[[30,"30 days"],[90,"90 days"],[0,"All"]].map(([v,l]) => `<button type="button" data-per="${v}" aria-pressed="${resPeriod===v}">${l}</button>`).join("")}</div>
+      ${proj ? `<span class="muted small">Whole project${c.startDate ? ": " + esc(fmtDate(c.startDate)) + " – " + esc(c.endDate ? fmtDate(c.endDate) : "now") : ""}</span>` : `<div class="seg mini" role="group" aria-label="Period">${[[30,"30 days"],[90,"90 days"],[0,"All"]].map(([v,l]) => `<button type="button" data-per="${v}" aria-pressed="${resPeriod===v}">${l}</button>`).join("")}</div>`}
       <select class="field-s" id="rPlat" aria-label="Platform" style="width:auto;min-height:36px;padding:6px 10px"><option value="">All platforms</option>${plats.map(g => `<option ${g===resPlat?"selected":""}>${esc(g)}</option>`).join("")}</select>
       <span style="flex:1"></span>
-      <button class="btn small" type="button" id="rReport">Monthly report</button>
+      <button class="btn small" type="button" id="rReport">${proj ? "Wrap report" : "Monthly report"}</button>
       <button class="btn small primary" type="button" id="rLog">Log a post</button></div>
-    <div class="kpis"><div><div class="label">Posts</div><div class="v">${period.length}</div><div class="d">${resPeriod ? "last " + resPeriod + " days" : "all time"}</div></div>
+    <div class="kpis"><div><div class="label">Posts</div><div class="v">${period.length}</div><div class="d">${proj ? "this project" : per ? "last " + per + " days" : "all time"}</div></div>
       <div><div class="label">Avg engagement</div><div class="v">${pct(avg(scored.map(erOf)))}</div><div class="d">${plural(scored.length, "post")} with numbers</div></div>
       <div><div class="label">Reach</div><div class="v">${fmtN(reach)}</div><div class="d">total${period.length ? ", " + fmtN(reach / Math.max(1, period.length)) + " per post" : ""}</div></div>
-      <div><div class="label">Followers</div><div class="v">${gained >= 0 ? "+" : ""}${fmtN(gained)}</div><div class="d">${resPlat || "all platforms"}</div></div></div>
+      <div><div class="label">Followers</div><div class="v">${gained == null ? "—" : (gained >= 0 ? "+" : "") + fmtN(gained)}</div><div class="d">${proj ? (parentOf(c) ? "on " + esc(parentOf(c).name) + " during the project" : "during the project") : resPlat || "all platforms"}</div></div></div>
     <div class="res-grid"><div class="res-main">
       <div class="card"><div class="label">Follower growth</div><div class="chart">${growthChart(c, resPlat)}</div></div>
       <div><div class="wk-head"><h2>Post log</h2><span class="muted small">${plural(posted.length, "posted item")}</span></div>
@@ -761,14 +1113,22 @@ function renderResults(c){
           <span class="m">${esc([shortDate(p.postDate), p.platform, p.pillar].filter(Boolean).join(" · "))}</span><span class="nums">${hasNums(p) ? `${fmtN(num(p.reach) || num(p.views))} reach · ${fmtN(interactions(p))} int.` : ""}</span></button></li>`; }).join("")}</ul>`
         : `<div class="empty"><p>Nothing posted yet${resPlat ? " on " + esc(resPlat) : ""}. When a post goes live, set its status to <b>Posted</b> and add its numbers in the Results section, or use <b>Log a post</b> for something you didn’t plan here.</p></div>`}</div>
     </div><div class="res-side">
-      <div class="card"><div class="label">How to grow ${esc(c.name)}</div>${ins.length ? `<ul class="ins" style="margin-top:8px">${ins.map(i => `<li class="t-${i.tone}">${i.id ? `<button class="linkbtn" type="button" data-item="${esc(i.id)}">${i.text}</button>` : i.text}</li>`).join("")}</ul>` : `<p class="muted small">Insights appear once there are posts with results and a couple of follower counts.</p>`}</div>
+      ${proj ? `<div class="card"><div class="label">Targets</div><div style="margin-top:6px">${targetRows(c)}</div>
+        ${(c.targets || []).some(x => x.metric === "custom") ? `<form id="actF" class="act-f">${(c.targets || []).filter(x => x.metric === "custom").map(x => `<label>${esc(metricLabel(x))}<input type="number" inputmode="decimal" min="0" name="${esc(x.id)}" value="${esc(x.actual ?? "")}" placeholder="Actual"></label>`).join("")}<button class="btn small" type="submit">Update actuals</button></form>` : ""}</div>` : ""}
+      <div class="card"><div class="label">${proj ? "How it’s going" : "How to grow " + esc(c.name)}</div>${ins.length ? `<ul class="ins" style="margin-top:8px">${ins.map(i => `<li class="t-${i.tone}">${i.id ? `<button class="linkbtn" type="button" data-item="${esc(i.id)}">${i.text}</button>` : i.text}</li>`).join("")}</ul>` : `<p class="muted small">Insights appear once there are posts with results and a couple of follower counts.</p>`}</div>
       ${top.length ? `<div class="card"><div class="label">Top posts</div><table class="tbl" style="margin-top:6px"><thead><tr><th>Post</th><th class="n">Eng.</th></tr></thead><tbody>${top.map(p => `<tr><td><button class="linkbtn" type="button" data-item="${esc(p.id)}">${esc(p.title)}</button><div class="muted small">${esc(p.platform)}</div></td><td class="n">${pct(erOf(p))}</td></tr>`).join("")}</tbody></table></div>` : ""}
       ${Object.keys(byPillar).length ? `<div class="card"><div class="label">By pillar</div><table class="tbl" style="margin-top:6px"><thead><tr><th>Pillar</th><th class="n">Posts</th><th class="n">Avg eng.</th></tr></thead><tbody>${Object.entries(byPillar).sort((a,b) => avg(b[1]) - avg(a[1])).map(([k, v]) => `<tr><td>${pillarDot(c, k)}${esc(k)}</td><td class="n">${v.length}</td><td class="n">${pct(avg(v))}</td></tr>`).join("")}</tbody></table></div>` : ""}
     </div></div>`;
   $$("[data-per]", body).forEach(b => b.onclick = () => { resPeriod = Number(b.dataset.per); renderResults(c); });
   $("#rPlat").onchange = e => { resPlat = e.target.value; renderResults(c); };
   $("#rLog").onclick = () => go({name:"post", id:"", clientId:c.id, isNew:true, preset:{status:"Posted", postDate:t, focus:"results"}});
-  $("#rReport").onclick = () => reportDialog(c);
+  $("#rReport").onclick = () => proj ? wrapDialog(c) : reportDialog(c);
+  if ($("#actF")) $("#actF").onsubmit = async ev => {
+    ev.preventDefault(); const fd = new FormData(ev.target);
+    for (const x of c.targets) if (x.metric === "custom") x.actual = num(fd.get(x.id));
+    await save("clients", c); toast("Actuals updated."); renderResults(c);
+  };
+  $$("[data-sub]", body).forEach(b => b.onclick = () => go({name:"client", id:c.id, sub:b.dataset.sub}, {replace:true}));
   $$("[data-item]", body).forEach(b => b.onclick = () => openPost(b.dataset.item));
 }
 function growthChart(c, only){
@@ -879,13 +1239,20 @@ function md(src){
   }
   return {html: out.join("\n"), toc};
 }
+function projVars(w){ const par = parentOf(w), t = ptype(w); return {name:w.name, client: par ? par.name : "Standalone", type: t ? t.label : "Project", start: w.startDate ? fmtDate(w.startDate) : "TBD", launch: w.launchDate ? fmtDate(w.launchDate) : "TBD", end: w.endDate ? fmtDate(w.endDate) : "TBD"}; }
+const fillVars = (s, v) => String(s ?? "").replace(/\{\{(\w+)\}\}/g, (m, k) => v[k] ?? m);
+function docTemplates(c){
+  if (!isProject(c)) return B.docs.map(d => ({...d, markdown:d.markdown.replace(/\{\{name\}\}/g, c.name)}));
+  const t = ptype(c), v = projVars(c);
+  return [{key:"brief", title:"Brief", markdown:window.CHQ_BRIEF}].concat(t ? [t.extra] : []).map(d => ({...d, markdown:fillVars(d.markdown, v)}));
+}
 function renderStrategy(c, isEditing = false){
   const body = $("#planBody");
-  const order = B.docs.map(d => d.key);
+  const order = docTemplates(c).map(d => d.key);
   const docs = docsOf(c.id).sort((x,y) => ((order.indexOf(x.key)+1)||9) - ((order.indexOf(y.key)+1)||9));
   const doc = docs.find(d => d.key === docKey) || docs[0];
-  if (!doc) { body.innerHTML = `<div class="empty"><p>No strategy documents yet.</p><button class="btn" type="button" id="dLoad">Load the baseline docs</button></div>`;
-    $("#dLoad").onclick = async () => { for (const d of B.docs) await save("docs", {id:uid(), clientId:c.id, key:d.key, title:d.title, markdown:d.markdown.replace(/\{\{name\}\}/g, c.name)}); renderStrategy(c); }; return; }
+  if (!doc) { body.innerHTML = `<div class="empty"><p>No ${isProject(c) ? "brief" : "strategy documents"} yet.</p><button class="btn" type="button" id="dLoad">Load the baseline docs</button></div>`;
+    $("#dLoad").onclick = async () => { for (const d of docTemplates(c)) await save("docs", {id:uid(), clientId:c.id, key:d.key, title:d.title, markdown:d.markdown}); renderStrategy(c); }; return; }
   const tabs = `<div class="seg mini" role="group" aria-label="Document">${docs.map(d => `<button type="button" data-doc="${esc(d.key)}" aria-pressed="${d.id===doc.id}">${esc(d.title)}</button>`).join("")}</div>`;
   if (isEditing) {
     body.innerHTML = `<div class="doc-head">${tabs}<div class="btnrow"><button class="btn small ghost" type="button" id="dRestore">Restore template</button><button class="btn small ghost" type="button" id="dCancel">Cancel</button><button class="btn small primary" type="button" id="dSave">Save</button></div></div>
@@ -893,7 +1260,7 @@ function renderStrategy(c, isEditing = false){
       <textarea class="md-edit" id="dText" aria-label="${esc(doc.title)} (Markdown)">${esc(doc.markdown)}</textarea>`;
     $("#dCancel").onclick = () => renderStrategy(c, false);
     $("#dSave").onclick = async () => { await save("docs", {...doc, markdown:$("#dText").value}); toast("Saved."); renderStrategy(c, false); };
-    $("#dRestore").onclick = () => { const o = B.docs.find(d => d.key === doc.key); if (o) { $("#dText").value = o.markdown.replace(/\{\{name\}\}/g, c.name); toast("Template loaded. Save to keep it."); } };
+    $("#dRestore").onclick = () => { const o = docTemplates(c).find(d => d.key === doc.key); if (o) { $("#dText").value = o.markdown; toast("Template loaded. Save to keep it."); } else toast("This document has no baseline to restore."); };
     $("#dText").focus();
   } else {
     const {html, toc} = md(doc.markdown);
@@ -972,7 +1339,7 @@ function renderSetup(c){
   };
   $("#suDel").onclick = () => {
     const n = postsOf(c.id).length;
-    $("#suDelMsg").innerHTML = `Delete <b>${esc(c.name)}</b> and its ${plural(n, "post")}, ideas, results and docs from this device? <button class="btn small danger" type="button" id="suYes">Delete</button>`;
+    $("#suDelMsg").innerHTML = `Delete <b>${esc(c.name)}</b>${projectsOf(c.id).length ? `, its ${plural(projectsOf(c.id).length, "project")}` : ""} and its ${plural(n, "post")}, ideas, results and docs from this device? <button class="btn small danger" type="button" id="suYes">Delete</button>`;
     $("#suYes").onclick = async () => {
       const kept = await deleteClient(c.id); dirty = false;
       go({name:"clients"}, {replace:true});
@@ -998,36 +1365,226 @@ function renderSetup(c){
   if (route.focus === "goals") { delete route.focus; setTimeout(() => { $("#su-goals").scrollIntoView({block:"start"}); if (!(c.goals||[]).length) $("#addGoal")?.click(); }, 50); }
 }
 async function deleteClient(cid){
-  const kept = [];
-  for (const s of ["posts","ideas","metrics","docs"]) for (const r of D[s].filter(x => x.clientId === cid)) kept.push([s, await remove(s, r.id)]);
-  kept.push(["clients", await remove("clients", cid)]);
+  const w = C(cid), kept = [];
+  const ids = [cid, ...(isProject(w) ? [] : projectsOf(cid).map(p => p.id))];
+  for (const s of ["posts","ideas","metrics","docs","deliverables"]) for (const r of D[s].filter(x => ids.includes(x.clientId) || (s === "posts" && ids.includes(x.projectId)))) { const k = await remove(s, r.id); if (k) kept.push([s, k]); }
+  for (const id of ids) { const k = await remove("clients", id); if (k) kept.push(["clients", k]); }
   return kept.reverse();
 }
+
+/* ---------- Setup (a project) ---------- */
+function renderProjectSetup(w){
+  const body = $("#planBody");
+  let color = w.color || 0;
+  const clients = D.clients.filter(c => !isProject(c) && (c.status !== "Archived" || c.id === w.parentId)).sort(byName);
+  const allFmts = () => formatsOf(w).length ? formatsOf(w) : PLATFORM_GROUPS.flatMap(g => FORMATS[g]);
+  const fmtOpts = (sel, fmts) => fmts.concat(sel && !fmts.includes(sel) ? [sel] : []).map(f => `<option ${f===sel?"selected":""}>${esc(f)}</option>`).join("");
+  const tplRow = s => `<div class="row-e tpl"><label>Day<select data-k="day">${DOW.map((d, i) => `<option value="${i}" ${Number(s.day)===i?"selected":""}>${d}</option>`).join("")}</select></label>
+    <label>Time<input type="time" data-k="time" value="${esc(s.time||"")}"></label>
+    <label>Format<select data-k="platform">${fmtOpts(s.platform, allFmts())}</select></label>
+    <label>Slot name<input data-k="slot" value="${esc(s.slot||"")}" placeholder="e.g. Series episode"></label>
+    <button class="btn small ghost danger rm" type="button" data-rm>Remove</button></div>`;
+  const tgRow = x => `<div class="row-e tg"><label>Metric<select data-k="metric">${TARGET_METRICS.map(([k, l]) => `<option value="${k}" ${k===x.metric?"selected":""}>${esc(l)}</option>`).join("")}</select></label>
+    <label>Label<input data-k="label" value="${esc(x.label||"")}" placeholder="${x.metric === "custom" ? "e.g. Tickets sold" : "Optional"}"></label>
+    <label>Target<input type="number" inputmode="decimal" min="0" data-k="target" value="${esc(x.target ?? "")}"></label>
+    <input type="hidden" data-k="id" value="${esc(x.id || uid())}"><input type="hidden" data-k="actual" value="${esc(x.actual ?? "")}">
+    <button class="btn small ghost danger rm" type="button" data-rm>Remove</button></div>`;
+  const goalRow = g => `<div class="row-e gl"><label>Platform<select data-k="platform">${(w.platforms||[]).concat(g.platform && !(w.platforms||[]).includes(g.platform) ? [g.platform] : []).map(p => `<option ${p===g.platform?"selected":""}>${esc(p)}</option>`).join("")}</select></label>
+    <label>Start count<input type="number" inputmode="numeric" min="0" data-k="start" value="${esc(g.start ?? "")}" placeholder="auto"></label>
+    <label>Start date<input type="date" data-k="startDate" value="${esc(g.startDate||w.startDate||"")}"></label>
+    <label>Target<input type="number" inputmode="numeric" min="0" data-k="target" value="${esc(g.target ?? "")}"></label>
+    <label>By<input type="date" data-k="by" value="${esc(g.by||w.endDate||"")}"></label>
+    <button class="btn small ghost danger rm" type="button" data-rm>Remove</button></div>`;
+  const standalone = !w.parentId;
+  body.innerHTML = `<form class="item-f" id="suF" data-main novalidate style="max-width:1000px">
+    <section class="sec"><h2 class="sec-h">Project</h2><div class="fg">
+      <div class="f wide"><label for="s-name">Project name</label><input id="s-name" name="name" value="${esc(w.name)}" autocomplete="off"></div>
+      <div class="f"><label for="s-ptype">Type</label><select id="s-ptype" name="projectType">${PT().map(t => `<option value="${t.key}" ${t.key===w.projectType?"selected":""}>${esc(t.label)}</option>`).join("")}</select></div>
+      <div class="f"><label for="s-parent">Client</label><select id="s-parent" name="parentId"><option value="">None (standalone)</option>${clients.map(c => `<option value="${esc(c.id)}" ${c.id===w.parentId?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div>
+      <div class="f"><label for="s-status">Status</label><select id="s-status" name="status">${PROJECT_STATUSES.map(t => `<option ${t===w.status?"selected":""}>${t}</option>`).join("")}</select></div>
+      <div class="f"><label for="s-phase">Phase</label><select id="s-phase" name="phase">${PHASES.map(t => `<option ${t===w.phase?"selected":""}>${t}</option>`).join("")}</select></div>
+      <div class="f"><label for="s-start">Start</label><input id="s-start" name="startDate" type="date" value="${esc(w.startDate||"")}"></div>
+      <div class="f"><label for="s-launch">Go-live</label><input id="s-launch" name="launchDate" type="date" value="${esc(w.launchDate||"")}"></div>
+      <div class="f"><label for="s-end">End</label><input id="s-end" name="endDate" type="date" value="${esc(w.endDate||"")}"></div>
+      <div class="f wide"><label for="s-notes">Notes</label><textarea id="s-notes" name="notes" placeholder="Budget, contacts, anything that doesn’t fit the brief">${esc(w.notes||"")}</textarea></div>
+      <div class="f wide"><span class="flabel">Color</span>${colorRow("suColors", color)}</div>
+    </div></section>
+    <section class="sec" id="su-targets"><h2 class="sec-h">Targets</h2>
+      <p class="muted small" style="margin:0 0 10px">Reach, views, interactions, engagement, posts, follows and clicks are added up from the project’s posted results. Followers gained comes from the follower log between the start and end dates. Custom targets (tickets, bookings, sales) take an actual you enter in Results.</p>
+      <div class="rows" id="tgRows">${(w.targets||[]).map(tgRow).join("")}</div>
+      <button class="btn small" type="button" id="addTg" style="margin-top:8px">Add a target</button></section>
+    <section class="sec"><h2 class="sec-h">Platforms and handles</h2><div class="plats">${platRows(w.platforms || [], w.handles || {})}</div>
+      <p class="muted small" style="margin:10px 0 0">${standalone ? "Standalone projects keep their own follower log on Overview." : "Followers for this project come from the client’s follower log. Platforms here decide which formats the planner offers."}</p></section>
+    <section class="sec"><h2 class="sec-h">Content</h2>
+      <div class="flabel" style="font-weight:700;font-size:13px;margin-bottom:6px">Content pillars (up to 6)</div>
+      <div class="pill-in">${Array.from({length:6}, (_, i) => `<label><span class="pdot p-${i}" aria-hidden="true"></span><input name="pillar" value="${esc((w.pillars||[])[i]||"")}" aria-label="Pillar ${i+1}"></label>`).join("")}</div>
+      <div class="f wide" style="margin-top:14px"><label for="s-series">Recurring series (one per line)</label><textarea id="s-series" name="series" style="min-height:90px">${esc((w.series||[]).join("\n"))}</textarea></div></section>
+    <section class="sec"><h2 class="sec-h">Posting schedule</h2>
+      <p class="muted small" style="margin:0 0 10px">Weekly slots for this project. They only show between the start and end dates.</p>
+      <div class="rows" id="tplRows">${(w.template||[]).map(tplRow).join("")}</div>
+      <button class="btn small" type="button" id="addTpl" style="margin-top:8px">Add a slot</button></section>
+    ${standalone ? `<section class="sec" id="su-goals"><h2 class="sec-h">Follower goals</h2>
+      <div class="rows" id="goalRows">${(w.goals||[]).map(goalRow).join("")}</div>
+      ${(w.platforms||[]).length ? `<button class="btn small" type="button" id="addGoal" style="margin-top:8px">Add a goal</button>` : `<p class="muted small">Turn on a platform above and save first.</p>`}</section>` : ""}
+    <section class="sec danger-zone"><h2 class="sec-h">Project</h2>
+      <div class="btnrow"><button class="btn" type="button" id="suTpl">Save as template</button><button class="btn" type="button" id="suExport">Export this project</button><button class="btn ghost danger" type="button" id="suDel">Delete project</button></div>
+      <div id="tplBox"></div>
+      <p class="muted small" style="margin:10px 0 0" id="suDelMsg">A template keeps this project’s brief, documents, deliverables (with their timing), targets, ideas and schedule, so the next one starts where this one ended up.</p></section>
+    <div class="formbar"><span class="msg" id="suMsg"></span><button class="btn primary" type="submit">Save setup</button></div></form>`;
+  const f = $("#suF");
+  dirty = false;
+  f.addEventListener("input", () => dirty = true);
+  bindColors("suColors", v => color = v); bindPlats(f);
+  const bindRm = () => $$("[data-rm]", f).forEach(b => b.onclick = () => { b.closest(".row-e").remove(); dirty = true; });
+  bindRm();
+  $("#addTg").onclick = () => { $("#tgRows").insertAdjacentHTML("beforeend", tgRow({metric:"reach"})); bindRm(); dirty = true; };
+  $("#addTpl").onclick = () => { $("#tplRows").insertAdjacentHTML("beforeend", tplRow({day:1, time:"12:00", platform:allFmts()[0] || "", slot:""})); bindRm(); dirty = true; };
+  if ($("#addGoal")) $("#addGoal").onclick = () => { $("#goalRows").insertAdjacentHTML("beforeend", goalRow({platform:(w.platforms||[])[0], startDate:w.startDate})); bindRm(); dirty = true; };
+  $("#suExport").onclick = () => exportBackup(w.id);
+  $("#suTpl").onclick = () => {
+    if (dirty) return toast("Save your changes first.");
+    $("#tplBox").innerHTML = `<div class="tpl-new"><label for="tplName" class="flabel">Template name</label><input id="tplName" value="${esc(ptype(w)?.label || "Project")}: ${esc(w.name)}"><button class="btn small primary" type="button" id="tplGo">Save template</button></div>`;
+    $("#tplName").focus(); $("#tplName").select();
+    $("#tplGo").onclick = async () => { const n = $("#tplName").value.trim(); if (!n) return; await saveTemplate(w, n); $("#tplBox").innerHTML = ""; toast("Template saved. Pick it under “Start from” on your next project."); };
+  };
+  $("#suDel").onclick = () => {
+    const n = postsOf(w.id).length;
+    $("#suDelMsg").innerHTML = `Delete <b>${esc(w.name)}</b>, its ${plural(n, "post")}, deliverables, ideas and docs from this device? <button class="btn small danger" type="button" id="suYes">Delete</button>`;
+    $("#suYes").onclick = async () => {
+      const kept = await deleteClient(w.id), back = w.parentId || null; dirty = false;
+      go(back ? {name:"client", id:back, sub:"today"} : {name:"clients"}, {replace:true});
+      toast(`${w.name} deleted.`, {label:"Undo", run: async () => { for (const [s, r] of kept) if (r) await save(s, r); go({name:"client", id:w.id, sub:"today"}, {replace:true}); }});
+    };
+  };
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const fd = new FormData(f), name = (fd.get("name") || "").trim(), msg = $("#suMsg");
+    if (!name) { msg.textContent = "Give the project a name."; $("#s-name").focus(); return; }
+    const [s0, l0, e0] = ["startDate","launchDate","endDate"].map(k => fd.get(k));
+    if ((l0 && s0 && l0 < s0) || (e0 && (l0 || s0) && e0 < (l0 || s0))) { msg.textContent = "Dates go start → go-live → end."; return; }
+    const rowsOf = id => $$(`#${id} .row-e`).map(r => Object.fromEntries($$("[data-k]", r).map(i => [i.dataset.k, i.value])));
+    const newParent = fd.get("parentId") || "";
+    const {platforms, handles} = readPlats(fd);
+    Object.assign(w, {name, projectType:fd.get("projectType"), status:fd.get("status"), phase:fd.get("phase"), startDate:s0, launchDate:l0, endDate:e0, notes:fd.get("notes"), color, platforms, handles,
+      pillars:fd.getAll("pillar").map(x => x.trim()), series:fd.get("series").split("\n").map(x => x.trim()).filter(Boolean),
+      template:rowsOf("tplRows").filter(x => x.platform).map(x => ({day:Number(x.day), time:x.time, platform:x.platform, slot:x.slot.trim() || x.platform})),
+      targets:rowsOf("tgRows").filter(x => num(x.target) != null).map(x => ({id:x.id || uid(), metric:x.metric, label:x.label.trim(), target:num(x.target), actual:num(x.actual)})),
+      goals: $("#goalRows") ? rowsOf("goalRows").filter(g => g.platform && num(g.target) != null).map(g => ({platform:g.platform, start:num(g.start), startDate:g.startDate, target:num(g.target), by:g.by})) : (w.goals || [])});
+    while (w.pillars.length && !w.pillars[w.pillars.length - 1]) w.pillars.pop();
+    if (newParent !== (w.parentId || "")) {   // moved to another client (or made standalone): its posts move with it
+      w.parentId = newParent;
+      for (const p of D.posts.filter(x => x.projectId === w.id)) { p.clientId = newParent || w.id; await save("posts", p); }
+    }
+    await save("clients", w); dirty = false; toast("Setup saved.");
+    renderClient();
+  };
+}
+
+/* ---------- v1.2: save a project as a reusable template ---------- */
+async function saveTemplate(w, name){
+  const v = projVars(w), par = parentOf(w);
+  const un = s => { let x = String(s ?? "");
+    if (w.name.length >= 3) x = x.split(w.name).join("{{name}}");
+    if (par && par.name.length >= 3) x = x.split(par.name).join("{{client}}");
+    for (const k of ["start","launch","end"]) if (v[k] !== "TBD") x = x.split(v[k]).join(`{{${k}}}`);
+    return x; };
+  const anchor = w.launchDate ? ["launch", w.launchDate] : ["start", w.startDate];
+  const rec = {id:uid(), name, projectType:w.projectType, sourceId:w.id, sourceName:w.name,
+    pillars:[...(w.pillars || [])], slots:(w.template || []).map(s => ({...s})),
+    targets:(w.targets || []).map(t => ({metric:t.metric, label:t.label || "", target:t.target})),
+    deliverables:delivOf(w.id).map(x => ({name:un(x.name), format:x.format || "", from: x.due && anchor[1] ? anchor[0] : "start", days: x.due && anchor[1] ? daysBetween(anchor[1], x.due) : 0})),
+    ideas:ideasOf(w.id).map(i => ({title:un(i.title), format:i.format || "", hook:un(i.hook), notes:un(i.notes), pillar:i.pillar || ""})),
+    docs:docsOf(w.id).map(d => ({key:d.key, title:d.title, markdown:un(clearWrapNotes(d.markdown))}))};
+  await save("templates", rec);
+  return rec;
+}
+const WRAP_RE = /^##\s+(?:\d+\.\s*)?Wrap notes.*$/im;
+function wrapNotesOf(markdown){
+  const m = String(markdown || "").match(WRAP_RE); if (!m) return "";
+  const rest = markdown.slice(m.index + m[0].length); const nx = rest.search(/^##\s/m);
+  return (nx >= 0 ? rest.slice(0, nx) : rest).trim();
+}
+function clearWrapNotes(markdown){
+  const m = String(markdown || "").match(WRAP_RE); if (!m) return markdown;
+  const rest = markdown.slice(m.index + m[0].length); const nx = rest.search(/^##\s/m);
+  return markdown.slice(0, m.index + m[0].length) + "\nWhat worked, what didn't, what to repeat next time. This section goes into the wrap report.\n- \n" + (nx >= 0 ? "\n" + rest.slice(nx) : "");
+}
+
+/* ---------- v1.2: wrap report ---------- */
+function wrapDialog(w){
+  const body = $("#planBody");
+  $("#wrapBox")?.remove();
+  const box = document.createElement("div"); box.className = "card"; box.id = "wrapBox"; box.style.marginBottom = "12px";
+  const ended = w.endDate && w.endDate <= today();
+  box.innerHTML = `<h2>Wrap report</h2><p>Targets against actuals, deliverables, posts, follower change and your wrap notes from the brief, as a Markdown file for the client or your records.${!wrapNotesOf((docsOf(w.id).find(d => d.key === "brief") || {}).markdown) ? " <b>Tip:</b> fill in the brief’s Wrap notes first." : ""}</p>
+    <div class="btnrow"><button class="btn primary" type="button" id="wrGo">Export</button><button class="btn ghost" type="button" id="wrCopy">Copy</button>
+    ${w.status !== "Wrapped" ? `<button class="btn" type="button" id="wrDone">${ended ? "Mark as Wrapped" : "Mark as Wrapped now"}</button>` : ""}<button class="btn ghost" type="button" id="wrX">Close</button></div>`;
+  body.prepend(box); box.scrollIntoView({block:"nearest"});
+  $("#wrGo").onclick = () => shareOrDownload(`${slug(w.name)}-wrap-report.md`, new Blob([wrapReport(w)], {type:"text/markdown"}));
+  $("#wrCopy").onclick = async () => { try { await navigator.clipboard.writeText(wrapReport(w)); toast("Wrap report copied."); } catch { toast("Copy isn't allowed here. Use Export instead."); } };
+  if ($("#wrDone")) $("#wrDone").onclick = async () => { w.status = "Wrapped"; w.phase = "Wrap"; await save("clients", w); toast(`${w.name} marked as Wrapped.`); renderClient(); };
+  $("#wrX").onclick = () => box.remove();
+}
+function wrapReport(w){
+  const t = today(), par = parentOf(w), v = projVars(w);
+  const posted = postsOf(w.id).filter(p => !isShoot(p) && p.status === "Posted").sort((a,b) => (a.postDate||"").localeCompare(b.postDate||""));
+  const scored = posted.filter(p => erOf(p) != null);
+  const reach = posted.reduce((s, p) => s + (num(p.reach) || num(p.views) || 0), 0);
+  const to = w.endDate && w.endDate < t ? w.endDate : t;
+  const gained = w.startDate ? followersGained(w, w.startDate, to) : null;
+  const cell = x => String(x ?? "").replace(/\|/g, "/").replace(/\n/g, " ");
+  let out = `# ${w.name}: wrap report\n\n${v.type} · ${par ? "for " + par.name : "Standalone"} · ${v.start} – ${v.end}${w.launchDate ? ` (go-live ${v.launch})` : ""}\n\n## Summary\n\n| | |\n|---|---|\n`;
+  out += `| Status | ${w.status} |\n| Posts published | ${posted.length} |\n| Total reach | ${fmtN(reach)} |\n| Average engagement rate | ${pct(avg(scored.map(erOf)))} |\n| Followers gained${par ? ` (${cell(par.name)})` : ""} | ${gained == null ? "—" : (gained >= 0 ? "+" : "") + gained.toLocaleString()} |\n`;
+  if ((w.targets || []).length) {
+    out += `\n## Targets\n\n| Target | Goal | Actual | Result |\n|---|---:|---:|---|\n`;
+    for (const x of w.targets) { const s = targetState(w, x); out += `| ${cell(metricLabel(x))} | ${s.show(s.target)} | ${s.show(s.actual)} | ${s.state === "reached" ? "Reached" : s.actual == null ? "No data" : Math.round(s.progress * 100) + "% of goal"} |\n`; }
+  }
+  const dl = delivOf(w.id);
+  if (dl.length) {
+    out += `\n## Deliverables\n\n${dl.filter(x => x.status === "Delivered").length} of ${dl.length} delivered.\n\n| Deliverable | Format | Due | Status |\n|---|---|---|---|\n`;
+    dl.forEach(x => out += `| ${x.link ? `[${cell(x.name)}](${x.link})` : cell(x.name)} | ${cell(x.format)} | ${x.due ? fmtDate(x.due) : "—"} | ${x.status}${x.status === "Delivered" && x.deliveredAt && x.due ? (x.deliveredAt <= x.due ? " (on time)" : " (late)") : ""} |\n`);
+  }
+  if (posted.length) {
+    out += `\n## Posts\n\n| Date | Post | Format | Reach | Engagement |\n|---|---|---|---:|---:|\n`;
+    posted.forEach(p => out += `| ${fmtDate(p.postDate)} | ${p.link ? `[${cell(p.title)}](${p.link})` : cell(p.title)} | ${p.platform} | ${fmtN(num(p.reach) || num(p.views))} | ${pct(erOf(p))} |\n`);
+    const best = scored.slice().sort((a,b) => erOf(b) - erOf(a))[0];
+    if (best) out += `\nBest post: **${cell(best.title)}** (${pct(erOf(best))} engagement).\n`;
+  }
+  const ins = insights(w).map(i => i.text.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+  if (ins.length) out += `\n## What the numbers say\n\n${ins.map(x => "- " + x).join("\n")}\n`;
+  const notes = wrapNotesOf((docsOf(w.id).find(d => d.key === "brief") || {}).markdown);
+  if (notes && notes.replace(/[-\s]/g, "") && !/^What worked, what didn't/.test(notes)) out += `\n## Wrap notes\n\n${notes}\n`;
+  else if (notes) { const clean = notes.split("\n").filter(l => !/^What worked, what didn't/.test(l)).join("\n").trim(); if (clean.replace(/[-\s]/g, "")) out += `\n## Wrap notes\n\n${clean}\n`; }
+  return out + `\n_Prepared ${fmtDate(t)}._\n`;
+}
+
 
 /* =====================================================================
    WEEK: every client's posts and shoots in one place
    ===================================================================== */
 let weekAll = 0, weekWho = "";
 function renderWeek(){
-  setHeader({eyebrow:"All clients", title:"Week"});
+  setHeader({eyebrow:"All clients and projects", title:"Week"});
   const v = $("#view"), t = today();
-  const live = liveClients();
-  if (!live.length) { v.innerHTML = `<div class="empty"><h2>Nothing to show yet</h2><p>Add a client and their posting schedule fills this week.</p><button class="btn primary" type="button" id="wAdd">Add a client</button></div>`; $("#wAdd").onclick = () => go({name:"newClient"}); return; }
+  const live = topLevel();
+  if (!live.length) { v.innerHTML = `<div class="empty"><h2>Nothing to show yet</h2><p>Add a client or a project and its posting schedule fills this week.</p><button class="btn primary" type="button" id="wAdd">Add</button></div>`; $("#wAdd").onclick = () => go({name:"newClient"}); return; }
   const shown = live.filter(c => !weekWho || c.id === weekWho);
   const mon = addDays(mondayOf(new Date()), weekAll * 7);
   const days = Array.from({length:7}, (_, i) => addDays(mon, i));
   const label = weekAll === 0 ? "This week" : weekAll === 1 ? "Next week" : weekAll === -1 ? "Last week" : "Week of " + mon.toLocaleDateString(undefined,{month:"short", day:"numeric"});
-  const attn = shown.flatMap(c => attention(c).map(a => ({...a, c})));
+  const kids = c => projectsOf(c.id).filter(isLiveStatus);
+  const attn = shown.flatMap(c => attention(c).map(a => ({...a, c})).concat(kids(c).flatMap(p => attention(p, {projectOnly:true}).map(a => ({...a, c:p})))));
+  const rowsFor = (c, ds) => weekRows(c, ds).map(r => ({...r, c})).concat(kids(c).flatMap(p => weekRows(p, ds).filter(r => r.type === "open").map(r => ({...r, c:p}))));
   const dayHTML = days.map(d => {
     const ds = isoOf(d);
-    const rows = shown.flatMap(c => weekRows(c, ds).map(r => ({...r, c}))).sort((a,b) => ((a.type === "open" ? a.slot.time : a.time) || "99").localeCompare((b.type === "open" ? b.slot.time : b.time) || "99"));
+    const rows = shown.flatMap(c => rowsFor(c, ds)).sort((a,b) => ((a.type === "open" ? a.slot.time : a.time) || "99").localeCompare((b.type === "open" ? b.slot.time : b.time) || "99"));
     const html = rows.map(r => r.type === "open"
-      ? `<li class="slot open cc-${r.c.color||0}"><span class="tm">${esc(fmtTime(r.slot.time))}</span><span class="what"><span class="ti">${esc(r.slot.slot || r.slot.platform)}</span><span class="meta"><span class="who">${esc(r.c.name)}</span> · ${esc(r.slot.platform)} · open</span></span>
+      ? `<li class="slot open cc-${r.c.color||0}"><span class="tm">${esc(fmtTime(r.slot.time))}</span><span class="what"><span class="ti">${esc(r.slot.slot || r.slot.platform)}</span><span class="meta"><span class="who">${esc(wsLabel(r.c))}</span> · ${esc(r.slot.platform)} · open</span></span>
         <button class="btn small ghost" type="button" data-fill='${esc(JSON.stringify({c:r.c.id, postDate:ds, time:r.slot.time, platform:r.slot.platform}))}'>Fill</button></li>`
       : postRow(r.c, r.post, r.time, r.c)).join("");
     return `<section class="day${ds===t?" is-today":""}"><h3>${DOW[d.getDay()]} <span class="muted">${d.toLocaleDateString(undefined,{month:"short", day:"numeric"})}</span></h3>${html ? `<ul class="slots">${html}</ul>` : `<p class="muted none">Nothing planned.</p>`}</section>`;
   }).join("");
-  v.innerHTML = `<div class="filters" id="wWho"><button type="button" data-w="" aria-pressed="${!weekWho}">All clients</button>${live.map(c => `<button type="button" class="cc-${c.color||0}" data-w="${esc(c.id)}" aria-pressed="${weekWho===c.id}"><span class="pdot" style="--pc:var(--cc)"></span>${esc(c.name)}</button>`).join("")}</div>
+  v.innerHTML = `<div class="filters" id="wWho"><button type="button" data-w="" aria-pressed="${!weekWho}">Everything</button>${live.map(c => `<button type="button" class="cc-${c.color||0}" data-w="${esc(c.id)}" aria-pressed="${weekWho===c.id}"><span class="pdot" style="--pc:var(--cc)"></span>${esc(c.name)}</button>`).join("")}</div>
     <div class="wk-grid"><div style="min-width:0"><div class="wk-head"><h2>${label}</h2><div class="btnrow">
       <button class="btn small ghost" type="button" id="wPrev" aria-label="Previous week">‹</button>${weekAll ? `<button class="btn small ghost" type="button" id="wNow">This week</button>` : ""}<button class="btn small ghost" type="button" id="wNext" aria-label="Next week">›</button></div></div>
       <div class="week">${dayHTML}</div></div>
@@ -1107,16 +1664,18 @@ async function shareOrDownload(filename, blob){
 /* backups include tombstones so a delete on one device carries over to the other */
 async function exportBackup(clientId){
   const records = {};
+  // one client travels with its projects; a project travels on its own
+  const ids = new Set(clientId ? [clientId, ...(isProject(C(clientId)) ? [] : projectsOf(clientId).map(p => p.id))] : []);
   for (const s of STORES) {
     const rows = await all(s);
-    records[s] = clientId ? rows.filter(r => s === "clients" ? r.id === clientId : s === "notes" ? false : r.clientId === clientId) : rows;
+    records[s] = clientId ? rows.filter(r => s === "clients" ? ids.has(r.id) : (s === "notes" || s === "templates") ? false : ids.has(r.clientId) || (s === "posts" && ids.has(r.projectId))) : rows;
   }
   const c = clientId && C(clientId);
-  const payload = {app:"client-hq", format:1, appVersion:APP_VERSION, exportedAt:nowISO(), scope: clientId ? "client" : "all", records};
+  const payload = {app:"client-hq", format:2, appVersion:APP_VERSION, exportedAt:nowISO(), scope: clientId ? "client" : "all", records};
   const name = clientId ? `client-hq-${slug(c?.name)}-${today()}.json` : `client-hq-backup-${today()}.json`;
   const r = await shareOrDownload(name, new Blob([JSON.stringify(payload)], {type:"application/json"}));
   if (r !== "cancelled" && !clientId) { localStorage.setItem("chq-last-backup", nowISO()); toast("Backup ready."); if (route.name === "data") renderData(); }
-  else if (r !== "cancelled") toast("Client file ready.");
+  else if (r !== "cancelled") toast(isProject(c) ? "Project file ready." : "Client file ready.");
 }
 async function importFile(file){
   let data;
@@ -1143,16 +1702,19 @@ async function renderData(){
   try { const est = await navigator.storage?.estimate?.(); if (est) usage = `${(est.usage/1048576).toFixed(1)} MB used on this device`; } catch {}
   let persisted = null; try { persisted = await navigator.storage?.persisted?.(); } catch {}
   $("#view").innerHTML = `
-    <div class="stats"><div><div class="label">Clients</div><div class="v">${D.clients.length}</div></div><div><div class="label">Posts</div><div class="v">${D.posts.length}</div></div><div><div class="label">Ideas</div><div class="v">${D.ideas.length}</div></div><div><div class="label">Notes</div><div class="v">${D.notes.length}</div></div></div>
+    <div class="stats"><div><div class="label">Clients</div><div class="v">${D.clients.filter(c => !isProject(c)).length}</div></div><div><div class="label">Projects</div><div class="v">${D.clients.filter(isProject).length}</div></div><div><div class="label">Posts</div><div class="v">${D.posts.length}</div></div><div><div class="label">Notes</div><div class="v">${D.notes.length}</div></div></div>
     <div class="cards"><div class="card"><h2>Back up everything</h2>
       <p>All clients, posts, results, ideas, docs and notes live on this device only. Save a backup to Files, iCloud Drive or Google Drive every week or two. ${last ? `Last backup: <b style="color:var(--ink)">${esc(fmtStamp(last))}</b>.` : "<b style='color:var(--danger)'>No backup yet.</b>"}</p>
       <div class="btnrow"><button class="btn primary" type="button" id="bkAll">Back up now</button></div></div>
     <div class="card"><h2>Import</h2>
       <p>Restore a backup, copy everything from your iPhone to your iPad (or back), or bring in a single client file. Import merges: anything already here is kept unless the file has a newer version, and deletes carry over.</p>
       <label class="btn filebtn"><input type="file" accept="application/json,.json" id="impIn">Choose backup file</label></div>
-    <div class="card"><h2>Export one client</h2>
+    <div class="card"><h2>Export one client or project</h2>
       <p>One client’s setup, posts, results, ideas and docs in a single file. Useful for moving a client to another device, or handing an account to another manager who uses Client HQ.</p>
-      ${D.clients.length ? `<div class="btnrow"><select class="field-s" id="exC" style="width:auto;max-width:100%">${D.clients.slice().sort((a,b) => a.name.localeCompare(b.name)).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select><button class="btn" type="button" id="exGo">Export client</button></div>` : `<p class="muted small">No clients yet.</p>`}</div>
+      ${D.clients.length ? `<div class="btnrow"><select class="field-s" id="exC" style="width:auto;max-width:100%"><optgroup label="Clients (with their projects)">${D.clients.filter(c => !isProject(c)).sort(byName).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</optgroup><optgroup label="Projects">${D.clients.filter(isProject).sort((a,b) => wsLabel(a).localeCompare(wsLabel(b))).map(c => `<option value="${esc(c.id)}">${esc(wsLabel(c))}</option>`).join("")}</optgroup></select><button class="btn" type="button" id="exGo">Export</button></div>` : `<p class="muted small">Nothing yet.</p>`}</div>
+    <div class="card"><h2>Project templates</h2>
+      <p>Templates you saved from finished projects (project Setup → Save as template). Pick one under “Start from” when you add a project.</p>
+      ${D.templates.length ? `<ul class="tpl-list">${D.templates.slice().sort(byName).map(x => `<li><span><b>${esc(x.name)}</b><span class="muted small">${esc(PT().find(t => t.key === x.projectType)?.label || "")} · ${plural((x.deliverables||[]).length, "deliverable")} · ${plural((x.docs||[]).length, "doc")}</span></span><button class="btn small ghost danger" type="button" data-tdel="${esc(x.id)}">Delete</button></li>`).join("")}</ul>` : `<p class="muted small">No templates yet.</p>`}</div>
     <div class="card"><h2>Field notes for Phase 2</h2>
       <p>Export your notes as Markdown, grouped by type, ready to share with Claude when you plan the next version.</p>
       <div class="btnrow"><button class="btn" type="button" id="mdBtn">Export field notes</button><button class="btn ghost" type="button" id="mdCopy">Copy to clipboard</button></div></div>
@@ -1162,10 +1724,11 @@ async function renderData(){
       <p style="margin-top:12px;font-size:13px">Client HQ · Phase 1 · v${APP_VERSION} · baseline v${B.version}</p>
       <div class="btnrow">${waitingWorker ? `<button class="btn primary" type="button" id="updNow">Update to the new version</button>` : `<button class="btn" type="button" id="updCheck">Check for updates</button>`}</div></div>
     <div class="card kbd-card"><h2>Keyboard shortcuts</h2>
-      <dl class="kv"><dt><kbd>N</kbd></dt><dd>Plan a post</dd><dt><kbd>C</kbd></dt><dd>Clients</dd><dt><kbd>W</kbd></dt><dd>Week (all clients)</dd><dt><kbd>/</kbd></dt><dd>Search clients</dd><dt><kbd>1</kbd>–<kbd>6</kbd></dt><dd>Today … Setup inside a client</dd><dt><kbd>⌘</kbd> <kbd>S</kbd></dt><dd>Save the post or setup</dd></dl></div></div>`;
+      <dl class="kv"><dt><kbd>N</kbd></dt><dd>Plan a post</dd><dt><kbd>C</kbd></dt><dd>Clients</dd><dt><kbd>W</kbd></dt><dd>Week (everything)</dd><dt><kbd>/</kbd></dt><dd>Search clients and projects</dd><dt><kbd>1</kbd>–<kbd>7</kbd></dt><dd>Switch views inside a client or project</dd><dt><kbd>⌘</kbd> <kbd>S</kbd></dt><dd>Save the post or setup</dd></dl></div></div>`;
   $("#bkAll").onclick = () => exportBackup(null);
   $("#impIn").onchange = ev => { const f = ev.target.files[0]; ev.target.value = ""; if (f) importFile(f); };
   if ($("#exGo")) $("#exGo").onclick = () => exportBackup($("#exC").value);
+  $$("[data-tdel]").forEach(b => b.onclick = async () => { const keep = await remove("templates", b.dataset.tdel); renderData(); toast("Template deleted.", {label:"Undo", run: async () => { await save("templates", keep); renderData(); }}); });
   $("#mdBtn").onclick = () => shareOrDownload(`client-hq-field-notes-${today()}.md`, new Blob([notesMarkdown()], {type:"text/markdown"}));
   $("#mdCopy").onclick = async () => { try { await navigator.clipboard.writeText(notesMarkdown()); toast("Field notes copied."); } catch { toast("Copy isn't allowed here. Use Export instead."); } };
   if ($("#updNow")) $("#updNow").onclick = applyUpdate;
@@ -1217,6 +1780,15 @@ async function loadSample(){
     const d = isoOf(addDays(mon, o));
     await save("posts", {id:uid(), clientId:c.id, title, pillar, series:"", platform, status: d < isoOf(t) && status !== "Planned" ? "Posted" : status, shootDate:"", postDate:d, time:"", location:"", hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:""});
   }
+  const nye = await createProject({name:"New Year’s Eve promo", parentId:c.id, projectType:"holiday", startDate:isoOf(addDays(t, -10)), launchDate:isoOf(addDays(t, 12)), endDate:isoOf(addDays(t, 15)), status:"Active", color:5, sample:true});
+  nye.phase = "Production";
+  for (const x of nye.targets) if (x.metric === "custom") x.actual = /Reserv/.test(x.label) ? 34 : 12;
+  await save("clients", nye);
+  const dls = delivOf(nye.id);
+  for (const x of dls.slice(0, 2)) { x.status = "Delivered"; x.deliveredAt = x.due; await save("deliverables", x); }
+  if (dls[2]) { dls[2].status = "In progress"; await save("deliverables", dls[2]); }
+  for (const p of D.posts.filter(x => x.clientId === c.id && /NYE/.test(x.title))) { p.projectId = nye.id; await save("posts", p); }
+  await save("posts", {id:uid(), clientId:c.id, projectId:nye.id, title:"NYE announcement", pillar:P[3], series:"", platform:"Instagram Carousel", status:"Posted", shootDate:"", postDate:isoOf(addDays(t, -6)), time:"12:00", location:"", hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:"", reach:4800, views:6500, likes:301, comments:44, shares:52, saves:118, follows:19, clicks:61});
   await save("posts", {id:uid(), clientId:c.id, title:"Holiday batch shoot", pillar:"", series:"", platform:"Shoot", status:"Planned", shootDate:isoOf(addDays(mon, 6)), postDate:"", time:"14:00", location:"The Copper Still, back bar",
     hook:"", shotList:"Wide: bar decorated for the holidays\nMacro: Hot Toddy pour, steam\nTalking head: Jordan on NYE plans\nOverhead: winter menu spread\nB-roll: staff setting up", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:""});
   return c;
@@ -1230,7 +1802,7 @@ async function loadSample(){
   history.replaceState(route, "");
   render();
   const last = localStorage.getItem("chq-last-backup");
-  if (D.posts.length >= 5 && (!last || Date.now() - Date.parse(last) > 14*864e5)) setTimeout(() => { if (!waitingWorker) toast("It's been a while since your last backup.", {label:"Back up", run:() => go({name:"data"})}); }, 1200);
+  if (D.posts.length >= 5 && (!last || Date.now() - Date.parse(last) > 14*864e5)) setTimeout(() => { if (!waitingWorker && $("#toast").hidden) toast("It's been a while since your last backup.", {label:"Back up", run:() => go({name:"data"})}); }, 1200);
 })();
 
 /* ---------------- updates ---------------- */
@@ -1255,5 +1827,5 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
 }
 
 // test hook (harmless in production)
-window.__chq = {D, loadSample, insights, goalState, monthlyReport};
+window.__chq = {D, loadSample, insights, goalState, monthlyReport, wrapReport};
 })();

@@ -1,4 +1,4 @@
-# Client HQ: Phase 1 (v1.0.1)
+# Client HQ: Phase 1 (v1.2.0)
 
 A social media manager's workspace that installs on your iPhone, iPad Pro or Mac like an app. It's built on the Whiskey Student engine. Each **client is a project**, and every project opens on the same baseline workspace:
 
@@ -17,6 +17,37 @@ Outside the projects:
 - **Week:** every client's posts, shoots and open slots in one week view, with a combined *Needs attention* list.
 - **New post (+):** plans a post for the client you're in, or asks which client.
 - **Field notes** and **Data:** the same as Whiskey Student.
+
+## Clients and projects (v1.1 + v1.2)
+
+**Add** asks what you're setting up:
+
+1. **New client:** an account you grow over time (the baseline workspace above).
+2. **Project for an existing client:** uses that client's platforms, pillars and follower log. Its posts also show on the client's calendar and fill the client's slots.
+3. **Project for a new client:** creates the client and its first project together.
+4. **Standalone project:** no client (your own channel, a personal series, a one-off job). It gets its own platforms, follower log and follower goals.
+
+**Project types:** Campaign / launch, Event coverage, Content series, Brand collaboration, Shoot / media job and Holiday promo. Each starts with:
+- a **Brief** plus one type-specific document (launch plan, run of show, episode list, terms & usage, shot plan, promo calendar);
+- **deliverables** dated from your start and go-live dates;
+- **targets** and starter ideas.
+
+**A project opens on seven views:**
+- **Overview:** countdown, phase (Pre-production → Production → Post-production → Live → Wrap), deliverables, targets, followers gained, and this week.
+- **Calendar.**
+- **Deliverables:** due date, status, link, and **Plan a post** from any deliverable.
+- **Ideas.**
+- **Results:** targets against actuals, with custom actuals such as tickets, bookings or sales entered here.
+- **Brief.**
+- **Setup:** dates, client, type, targets and schedule.
+
+**Targets** for reach, views, interactions, engagement rate, posts, follows and clicks add up from the project's posted results. **Followers gained** comes from the follower log between the project's start and end dates. Projects inside a client use the client's log; standalone projects use their own.
+
+**Wrap report** (Results → Wrap report): summary, targets vs actuals, deliverables (on time or late), every post, insights, and the **Wrap notes** section of the brief. **Mark as Wrapped** moves the project to *Wrapped* on the home screen.
+
+**Templates** (project Setup → Save as template) keep a project's documents, deliverables with their timing, targets, ideas and schedule. Names and dates become placeholders. Pick a template under **Start from** on the next project, and manage templates in Data.
+
+**Elsewhere:** the home screen filters All, Clients or Projects. Week shows everything. The planner's field is now **Client / project**. Exports of a client include its projects. Older backups still import.
 
 ## The post planner
 
@@ -77,6 +108,7 @@ The data is shaped so it can move to a server without being rebuilt:
 - A **`clientId`** on every post, idea, metric and doc, so each object store maps to a table.
 - **`createdAt` / `updatedAt`** on everything, and **soft deletes** (`deleted: true`), so devices can sync and merge.
 - One-client export and import already works. That's the core of handing a client to another manager.
+- Projects live in the same table as clients (`kind: "project"`, `parentId` → client). Posts carry `clientId` and, for project posts, `projectId`. Deliverables and templates have their own tables.
 
 The likely Phase 2 path: Supabase sync across your devices (the same approach as FORGE), then logins, a team or agency layer (a `managers` table plus row-level security by client), and an approval link for clients.
 
@@ -93,4 +125,4 @@ The likely Phase 2 path: Supabase sync across your devices (the same approach as
 
 ## Keyboard shortcuts (Magic Keyboard / Mac)
 
-`N` new post · `C` clients · `W` week · `/` search clients · `1`–`6` switch views inside a client · `⌘ S` save
+`N` new post · `C` clients · `W` week · `/` search · `1`–`7` switch views inside a client or project · `⌘ S` save
