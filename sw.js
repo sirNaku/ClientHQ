@@ -1,5 +1,5 @@
 /* Offline support. Bump CACHE when you change any app file so phones pick up the update. */
-const CACHE = "client-hq-v1.3.0";
+const CACHE = "client-hq-v1.3.2";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "baseline.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon.png"];
 

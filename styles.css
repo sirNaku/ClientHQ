@@ -32,10 +32,10 @@ h1,h2,h3,h4{font-family:var(--f-display);font-weight:600;letter-spacing:-.01em;m
 
 /* header */
 .top{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top,0px)}
-.top-in{max-width:760px;margin:0 auto;display:flex;align-items:center;gap:10px;min-height:58px;padding-block:6px;
+.top-in{max-width:760px;margin:0 auto;display:flex;align-items:center;gap:10px;min-height:64px;padding-block:10px;
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 .brand{flex:1;min-width:0}
-.brand .eyebrow{display:block;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.brand .eyebrow{display:block;font-size:12px;line-height:1.3;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:700;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .brand h1{font-size:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .brand h1 span{color:var(--amber)}
 .iconbtn{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--paper);display:grid;place-items:center;cursor:pointer;flex:none}
@@ -709,3 +709,14 @@ kbd{font-family:var(--f-mono);font-size:12px;border:1px solid var(--line);border
 .hlog{min-width:0;min-inline-size:0}
 .home-main,.home-side{grid-template-columns:minmax(0,1fr)}
 @media (min-width:1000px){.home-grid{grid-template-columns:minmax(0,1fr) 380px}}
+@media (max-width:520px){.lg-full{display:none}}
+
+/* v1.3.2: crisper header. Small text in the header uses the system's normal (subpixel) rendering, not the thinner antialiased mode. */
+.top{-webkit-font-smoothing:auto;-moz-osx-font-smoothing:auto}
+.brand h1{line-height:1.15}
+.top-actions{align-items:center}
+.top-actions .btn.small{min-height:40px;padding:8px 14px;font-size:15px}
+@media (min-width:820px){.top-in{min-height:72px;padding-block:12px}}
+.today-h h2{display:flex;flex-direction:column;gap:2px}
+.today-date{font-family:var(--f-body);font-size:14px;font-weight:700;color:var(--muted);letter-spacing:0}
+.wl-me{margin:0}

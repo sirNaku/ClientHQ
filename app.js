@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.2";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;
@@ -323,7 +323,7 @@ function countdown(w){
 /* ---------------- navigation ---------------- */
 let route = {name:"home"};   // home | more | clients | week | client{id,sub} | post{id,clientId,preset} | newClient | pick | notes | data
 let dirty = false;
-const editing = r => r.name === "post" || r.name === "newClient" || (r.name === "client" && r.sub === "setup");
+const editing = r => r.name === "post" || r.name === "profile" || r.name === "newClient" || (r.name === "client" && r.sub === "setup");
 const same = (a, b) => a.name === b.name && a.id === b.id && a.sub === b.sub;
 
 function go(next, {push = true, replace = false} = {}){
@@ -359,14 +359,14 @@ function setHeader({eyebrow = "Social media manager", title = null, titleHTML = 
   $("#title").innerHTML = titleHTML != null ? titleHTML : title == null ? `Client <span>HQ</span>` : esc(title);
   $("#backBtn").hidden = !back;
   $("#topActions").innerHTML = actions;
-  const tab = {client:"clients", newClient:"clients", pick:"new", notes:"more", data:"more", post: route.isNew ? "new" : "clients"}[route.name] || route.name;
+  const tab = {client:"clients", newClient:"clients", pick:"new", notes:"more", data:"more", profile:"more", post: route.isNew ? "new" : "clients"}[route.name] || route.name;
   $$(".tabs button").forEach(b => b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
 }
 $("#backBtn").onclick = () => history.length > 1 ? history.back() : go({name:"clients"});
 
 function render(){
   $("#view").innerHTML = "";
-  ({home:renderHome, more:renderMore, clients:renderClients, week:renderWeek, client:renderClient, post:renderPost, newClient:renderNewClient, pick:renderPick, notes:renderNotes, data:renderData}[route.name] || renderHome)();
+  ({home:renderHome, more:renderMore, profile:renderProfile, clients:renderClients, week:renderWeek, client:renderClient, post:renderPost, newClient:renderNewClient, pick:renderPick, notes:renderNotes, data:renderData}[route.name] || renderHome)();
 }
 wideMQ.addEventListener("change", () => { if (!editing(route)) render(); });
 
@@ -386,6 +386,10 @@ document.addEventListener("keydown", ev => {
 /* =====================================================================
    HOME (v1.3): what needs doing today, across every client and project
    ===================================================================== */
+/* profile (v1.3.2): your name and business, used on Home and in reports */
+const profile = () => kv.profile || {};
+const firstName = () => (profile().name || "").trim().split(/\s+/)[0] || "";
+const preparedBy = () => { const p = profile(), who = [p.name, p.business].map(x => (x || "").trim()).filter(Boolean).join(", "); return who ? `Prepared by ${who} · ${fmtDate(today())}` : `Prepared ${fmtDate(today())}`; };
 const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
 const wsOfPost = p => (p.projectId && C(p.projectId)) || C(p.clientId);
 const hidden = w => !w || w.status === "Archived" || (parentOf(w) && parentOf(w).status === "Archived");
@@ -431,25 +435,26 @@ function renderHome(){
   const v = $("#view");
   const longDate = new Date().toLocaleDateString(undefined, {weekday:"long", month:"long", day:"numeric"});
   if (!D.clients.length) return renderWelcome();
-  setHeader({eyebrow:longDate, title:greet(), actions:`<button class="btn small primary" type="button" id="hAdd">Add</button>`});
-  $("#hAdd").onclick = () => go({name:"newClient"});
   const t = today(), mon = mondayOf(new Date());
+  const due = logDue();
+  // one way to do each thing: New post and Week live in the tab bar, Add in the corner;
+  // Log followers only appears when an account is due
+  setHeader({eyebrow:(profile().business || "").trim() || "Client HQ", title:greet() + (firstName() ? ", " + firstName() : ""), actions:`${due.length ? `<button class="btn small" type="button" id="qLog" aria-label="Log followers">Log<span class="lg-full"> followers</span> <span class="badge">${due.length}</span></button>` : ""}<button class="btn small primary" type="button" id="hAdd">Add</button>`});
+  $("#hAdd").onclick = () => go({name:"newClient"});
   const top = topLevel(), liveP = liveClients().filter(isProject);
   const totals = top.reduce((a, c) => { const f = weekFill(c, mon); a.filled += f.filled; a.open += f.open; return a; }, {filled:0, open:0});
   const attn = top.flatMap(c => attention(c).map(a => ({...a, c}))).concat(liveClients().filter(w => parentOf(w)).flatMap(p => attention(p, {projectOnly:true}).map(a => ({...a, c:p}))))
     .sort((a,b) => (a.tone === "warn" ? 0 : 1) - (b.tone === "warn" ? 0 : 1));
   const todays = agenda(t, t), open = openSlotsToday();
   const soon = agenda(isoOf(addDays(dateOf(t), 1)), isoOf(addDays(dateOf(t), 14))).filter(x => x.kind !== "post" || !READY.has(x.status) || x.status === "Scheduled");
-  const due = logDue();
   const projs = liveP.slice().sort((a,b) => (countdown(a)?.label.includes("since") ? 1 : 0) - (countdown(b)?.label.includes("since") ? 1 : 0) || ((a.launchDate || a.startDate || "9") > t ? a.launchDate || a.startDate : a.endDate || "9").localeCompare((b.launchDate || b.startDate || "9") > t ? b.launchDate || b.startDate : b.endDate || "9"));
   v.innerHTML = `
-    <div class="quick btnrow"><button class="btn primary" type="button" id="qPost">New post</button><button class="btn" type="button" id="qAdd">Add client or project</button>${due.length ? `<button class="btn" type="button" id="qLog">Log followers <span class="badge">${due.length}</span></button>` : ""}<button class="btn ghost" type="button" id="qWeek">Full week</button></div>
     <div class="kpis"><div><div class="label">Clients</div><div class="v">${liveClients().filter(c => !isProject(c)).length}</div><div class="d">${liveClients().filter(c => !isProject(c) && c.status === "Active").length} active</div></div>
       <div><div class="label">Projects</div><div class="v">${liveP.length}</div><div class="d">${liveP.filter(p => p.launchDate && p.launchDate >= t && daysBetween(t, p.launchDate) <= 14).length} going live in 2 weeks</div></div>
       <div><div class="label">This week</div><div class="v">${totals.filled}</div><div class="d">posts planned · ${totals.open} open ${totals.open === 1 ? "slot" : "slots"}</div></div>
       <div><div class="label">Needs attention</div><div class="v ${attn.some(a => a.tone === "warn") ? "warn" : ""}">${attn.filter(a => a.tone === "warn").length}</div><div class="d">urgent · ${attn.length} in all</div></div></div>
     <div class="home-grid"><div class="home-main">
-      <section class="card"><div class="wk-head"><h2>Today</h2><span class="muted small">${plural(todays.length, "item")}${open.length ? ` · ${plural(open.length, "open slot")}` : ""}</span></div>
+      <section class="card"><div class="wk-head today-h"><h2>Today <span class="today-date">${esc(longDate)}</span></h2><span class="muted small">${plural(todays.length, "item")}${open.length ? ` · ${plural(open.length, "open slot")}` : ""}</span></div>
         ${todays.length || open.length ? `<ul class="slots agenda-l">${todays.map(x => agendaRow(x)).join("")}${open.map(o => `<li class="slot open ag ag-open"><span class="tm">${esc(fmtTime(o.slot.time))}</span><span class="what"><span class="ti">${esc(o.slot.slot || o.slot.platform)}</span><span class="meta">${avatar(o.w)}<span>${esc(wsLabel(o.w))} · ${esc(o.slot.platform)} · open slot</span></span></span><button class="btn small ghost" type="button" data-fill='${esc(JSON.stringify({c:o.w.id, postDate:t, time:o.slot.time, platform:o.slot.platform}))}'>Fill</button></li>`).join("")}</ul>`
           : `<p class="muted">Nothing scheduled today. A good day to batch-shoot, plan next week, or log results.</p>`}</section>
       <section class="card"><div class="wk-head"><h2>Coming up</h2><span class="muted small">next 2 weeks</span></div>
@@ -463,9 +468,6 @@ function renderHome(){
           <form id="hLog">${due.map(w => `<fieldset class="hlog"><legend>${avatar(w)}${esc(wsLabel(w))}<span class="muted small">${lastLogDate(w.id) ? " · " + esc(fmtDate(lastLogDate(w.id))) : " · never"}</span></legend><div class="logf">${(w.platforms || []).map(g => `<label>${esc(g)}<input type="number" inputmode="numeric" min="0" name="${esc(w.id)}|${esc(g)}" placeholder="${esc(latestM(w.id, g) ? String(latestM(w.id, g).followers) : "Followers")}"></label>`).join("")}</div></fieldset>`).join("")}
           <button class="btn primary small" type="submit" style="margin-top:10px">Save follower counts</button></form>` : `<p class="muted small" style="margin:6px 0 0">Everyone is logged for this week.</p>`}</section>
     </aside></div>`;
-  $("#qPost").onclick = () => newPost();
-  $("#qAdd").onclick = () => go({name:"newClient"});
-  $("#qWeek").onclick = () => go({name:"week"});
   if ($("#qLog")) $("#qLog").onclick = () => { $("#logCard").scrollIntoView({behavior:"smooth", block:"start"}); setTimeout(() => $("#hLog input")?.focus({preventScroll:true}), 400); };
   if ($("#hMore")) $("#hMore").onclick = () => go({name:"week"});
   if ($("#hAttn")) $("#hAttn").onclick = () => go({name:"week"});
@@ -493,14 +495,39 @@ function renderWelcome(){
       <p>Plan posts and shoots, track deliverables, log results and see how each account is growing, all on this device.</p></div></div>
     <div class="wl-two"><div class="card"><div class="label">Client</div><h3>An account you grow</h3><p class="muted small">A bar, a restaurant, a brand. Ongoing: weekly posting schedule, follower goals, strategy and brand guide, monthly reports.</p></div>
       <div class="card"><div class="label">Project</div><h3>Work with a start and an end</h3><p class="muted small">A campaign, an event, a series, a brand collab, a shoot or a holiday promo. Deliverables, targets, a brief and a wrap report. Inside a client or on its own.</p></div></div>
+    <div class="card wl-me"><div class="label">Make it yours (optional)</div><div class="fg" style="margin-top:8px">
+      <div class="f"><label for="pf-name">Your name</label><input id="pf-name" autocomplete="name" value="${esc(profile().name || "")}" placeholder="e.g. Naku Mayo"></div>
+      <div class="f"><label for="pf-biz">Business name</label><input id="pf-biz" autocomplete="organization" value="${esc(profile().business || "")}" placeholder="e.g. Mayo2Media"></div></div>
+      <p class="muted small" style="margin:8px 0 0">Used in the Home greeting and on the reports you send clients. Change it any time in More → Profile.</p></div>
     <ol class="wl-steps"><li><b>Add a client or project.</b> Each one starts from a ready-made template.</li><li><b>Set the posting schedule and goals</b> in its Setup.</li><li><b>Log followers weekly and results after posting.</b> Home and the insights do the rest.</li></ol>
     <div class="btnrow wl-actions"><button class="btn primary" type="button" id="w1">Add a client</button><button class="btn" type="button" id="w2">Start a project</button><button class="btn" type="button" id="w3">Load the sample</button>
       <label class="btn ghost filebtn"><input type="file" accept="application/json,.json" id="w4">Restore a backup</label></div>
     <p class="muted small">Setting up a second device? Back up on the first one (More → Data), then use <b>Restore a backup</b> here. The sample is a made-up bar with a holiday promo, so you can try everything first.</p></div>`;
+  const keep = () => { const name = $("#pf-name").value.trim(), business = $("#pf-biz").value.trim(); if (name !== (profile().name || "") || business !== (profile().business || "")) setKV("profile", {name, business}); };
+  $("#pf-name").onchange = keep; $("#pf-biz").onchange = keep;
+  $$(".wl-actions button, .wl-actions input").forEach(b => b.addEventListener("click", keep, true));
   $("#w1").onclick = () => go({name:"newClient", mode:"client"});
   $("#w2").onclick = () => go({name:"newClient"});
   $("#w3").onclick = async () => { await loadSample(); toast("Sample loaded."); render(); };
   $("#w4").onchange = ev => { const f = ev.target.files[0]; ev.target.value = ""; if (f) importFile(f); };
+}
+
+/* Profile */
+function renderProfile(){
+  setHeader({eyebrow:"More", title:"Profile", back:true});
+  const pf = profile();
+  $("#view").innerHTML = `<form class="item-f" id="pfF" data-main novalidate style="max-width:640px">
+    <section class="sec"><h2 class="sec-h">You</h2><div class="fg">
+      <div class="f wide"><label for="pf-name">Your name</label><input id="pf-name" name="name" autocomplete="name" value="${esc(pf.name || "")}" placeholder="e.g. Naku Mayo"></div>
+      <div class="f wide"><label for="pf-biz">Business name</label><input id="pf-biz" name="business" autocomplete="organization" value="${esc(pf.business || "")}" placeholder="e.g. Mayo2Media"></div></div>
+      <p class="muted small" style="margin:10px 0 0">Home greets you by first name and shows the business name above the greeting. Monthly and wrap reports end with “Prepared by” your name and business.</p>
+      <p class="small" style="margin:10px 0 0">Preview: <b id="pfPrev"></b></p></section>
+    <div class="formbar"><span class="msg" id="pfMsg"></span><button class="btn primary" type="submit">Save</button></div></form>`;
+  const f = $("#pfF");
+  const prev = () => { const n = $("#pf-name").value.trim().split(/\s+/)[0]; $("#pfPrev").textContent = `${$("#pf-biz").value.trim() || "Client HQ"} · ${greet()}${n ? ", " + n : ""}`; };
+  prev(); dirty = false;
+  f.addEventListener("input", () => { dirty = true; prev(); });
+  f.onsubmit = async ev => { ev.preventDefault(); await setKV("profile", {name:$("#pf-name").value.trim(), business:$("#pf-biz").value.trim()}); dirty = false; toast("Profile saved."); go({name:"home"}); };
 }
 
 /* More: field notes, data, about */
@@ -508,7 +535,9 @@ function renderMore(){
   setHeader({eyebrow:"Client HQ", title:"More"});
   const open = D.notes.filter(n => n.status !== "Done").length;
   const last = localStorage.getItem("chq-last-backup");
+  const pf = profile();
   $("#view").innerHTML = `<ul class="more-list">
+    <li><button type="button" data-to="profile"><span class="mi">☺</span><span><b>Profile</b><span class="muted small">${esc([pf.name, pf.business].filter(Boolean).join(" · ") || "Your name and business for Home and reports")}</span></span><span class="chev" aria-hidden="true">›</span></button></li>
     <li><button type="button" data-to="notes"><span class="mi">✎</span><span><b>Field notes</b><span class="muted small">${open ? `${plural(open, "open note")}` : "Ideas, bugs and wishes for the next version"}</span></span><span class="chev" aria-hidden="true">›</span></button></li>
     <li><button type="button" data-to="data"><span class="mi">⛁</span><span><b>Data and backup</b><span class="muted small">${last ? "Last backup " + esc(fmtStamp(last)) : "No backup yet"} · import, export, templates, storage</span></span><span class="chev" aria-hidden="true">›</span></button></li>
   </ul>
@@ -1329,7 +1358,7 @@ function monthlyReport(c, m){
   if (ins.length) out += `\n## What's working and what's next\n\n${ins.map(x => "- " + x).join("\n")}\n`;
   const next = postsOf(c.id).filter(p => !isShoot(p) && p.postDate > to && p.status !== "Idea").sort((a,b) => a.postDate.localeCompare(b.postDate)).slice(0, 8);
   if (next.length) out += `\n## Coming up\n\n${next.map(p => `- ${shortDate(p.postDate)}: ${p.title} (${p.platform})`).join("\n")}\n`;
-  return out + `\n_Prepared ${fmtDate(today())}._\n`;
+  return out + `\n_${preparedBy()}._\n`;
 }
 
 /* ---------- Strategy (Markdown documents, one set per client) ---------- */
@@ -1681,7 +1710,7 @@ function wrapReport(w){
   const notes = wrapNotesOf((docsOf(w.id).find(d => d.key === "brief") || {}).markdown);
   if (notes && notes.replace(/[-\s]/g, "") && !/^What worked, what didn't/.test(notes)) out += `\n## Wrap notes\n\n${notes}\n`;
   else if (notes) { const clean = notes.split("\n").filter(l => !/^What worked, what didn't/.test(l)).join("\n").trim(); if (clean.replace(/[-\s]/g, "")) out += `\n## Wrap notes\n\n${clean}\n`; }
-  return out + `\n_Prepared ${fmtDate(t)}._\n`;
+  return out + `\n_${preparedBy()}._\n`;
 }
 
 

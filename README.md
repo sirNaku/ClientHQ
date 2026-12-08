@@ -1,4 +1,4 @@
-# Client HQ: Phase 1 (v1.3.0)
+# Client HQ: Phase 1 (v1.3.2)
 
 A social media manager's workspace that installs on your iPhone, iPad Pro or Mac like an app. It's built on the Whiskey Student engine. Each **client is a project**, and every project opens on the same baseline workspace:
 
@@ -23,7 +23,7 @@ Outside the projects:
 
 The app opens on **Home**: what needs doing today across every client and project.
 
-- **Quick actions:** New post, Add client or project, Log followers (with a count of accounts due), Full week.
+- **Top-right corner:** **Add** (client or project), and **Log followers** with a count, shown only when an account is due. New post and Week are in the tab bar.
 - **Snapshot:** clients, projects, posts planned this week with open slots, and urgent items.
 - **Today:** posts, shoots, deliverables due, project milestones and open slots, each tagged with its client or project.
 - **Coming up:** the next two weeks of the same.
@@ -32,6 +32,8 @@ The app opens on **Home**: what needs doing today across every client and projec
 - **Follower log:** one form for every account that's 7+ days overdue. Fill in what you have and save once.
 
 On a new device with no data, Home shows a **welcome page** instead: what a client and a project are, three steps to start, and buttons to Add a client, Start a project, Load the sample, or **Restore a backup** (how you set up the iPad from the iPhone).
+
+**Profile (v1.3.2):** More → Profile holds your name and business name. Home greets you by first name ("Good afternoon, Naku"), with the business name above it. The date sits under **Today**. Monthly and wrap reports end with "Prepared by Naku Mayo, Mayo2Media". The welcome page on a new device asks for both (optional).
 
 **Tabs:** Home · Clients · + New post · Week · More. **Field notes** and **Data and backup** are under **More**.
 
