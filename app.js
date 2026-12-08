@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.3.3";
+const APP_VERSION = "1.3.4";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;
@@ -508,7 +508,7 @@ function renderWelcome(){
   $$(".wl-actions button, .wl-actions input").forEach(b => b.addEventListener("click", keep, true));
   $("#w1").onclick = () => go({name:"newClient", mode:"client"});
   $("#w2").onclick = () => go({name:"newClient"});
-  $("#w3").onclick = async () => { await loadSample(); toast("Sample loaded."); render(); };
+  $("#w3").onclick = async () => { await loadSample(); toast("Sample loaded."); render(); window.scrollTo({top:0}); };
   $("#w4").onchange = ev => { const f = ev.target.files[0]; ev.target.value = ""; if (f) importFile(f); };
 }
 
@@ -1848,7 +1848,7 @@ async function importFile(file){
   }
   await loadAll();
   toast(added || updated ? `Imported: ${added} new, ${updated} updated.` : "Nothing new in that file.");
-  render();
+  render(); window.scrollTo({top:0});
 }
 async function renderData(){
   setHeader({eyebrow:"Your data", title:"Backup & storage"});
