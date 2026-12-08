@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.3.4";
+const APP_VERSION = "1.4.0";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;
@@ -35,6 +35,10 @@ const CLIENT_STATUSES = ["Active","Onboarding","Paused","Archived"];
 const NOTE_TYPES = ["Idea","Improvement","Bug","Feature","Observation"];
 const NOTE_AREAS = ["General","Clients","Projects","Deliverables","Week","Today","Calendar","Post planner","Ideas","Results","Strategy","Setup","Data & backup","Phase 2"];
 const NUMS = [["reach","Reach"],["views","Views / plays"],["likes","Likes"],["comments","Comments"],["shares","Shares"],["saves","Saves"],["follows","Follows gained"],["clicks","Link / profile clicks"]];
+/* v1.4: calls to action, time-of-day slots */
+const CTAS = ["Book / reserve","Visit us","Order / buy","Link in bio","Buy tickets","Comment","Save / share","Send a DM","Follow"];
+const TIME_SLOTS = [["Morning",5,11],["Lunch",11,14],["Afternoon",14,17],["Evening",17,21],["Late night",21,29]];
+const slotOf = t => { if (!t) return null; let h = Number(String(t).split(":")[0]); if (isNaN(h)) return null; if (h < 5) h += 24; const x = TIME_SLOTS.find(([, a, b]) => h >= a && h < b); return x ? x[0] : null; };
 const CAPTION_LIMIT = {"Instagram":2200,"TikTok":4000,"Facebook":63206,"YouTube":5000,"LinkedIn":3000,"X":280,"Pinterest":500,"Google Business":1500};
 const DOW = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
@@ -221,6 +225,14 @@ function attention(c, {projectOnly = false} = {}){
   return out;
 }
 
+/* v1.4: how an idea performed once it became posts */
+const ideaPosts = id => D.posts.filter(p => p.ideaId === id && !isShoot(p));
+function ideaPerf(id){
+  const ps = ideaPosts(id), posted = ps.filter(p => p.status === "Posted"), sc = posted.filter(p => erOf(p) != null);
+  return {count:ps.length, posted:posted.length, scored:sc.length, avgEr:avg(sc.map(erOf)), reach:posted.reduce((s, p) => s + (num(p.reach) || num(p.views) || 0), 0), best:sc.slice().sort((a,b) => erOf(b) - erOf(a))[0] || null};
+}
+const ideaTimes = i => Math.max(ideaPosts(i.id).length, ideaPosts(i.id).length ? 0 : (i.used || 0));
+
 /* growth insights from the client's own numbers */
 function insights(c){
   const t = today(), out = [];
@@ -264,6 +276,20 @@ function insights(c){
     if (fmt.length >= 2 && fmt[0][1] > overall * 1.1) out.push({tone:"good", text:`<b>${esc(fmt[0][0])}</b> is the strongest format (${pct(fmt[0][1])} average engagement).`});
     const dow = group(p => DOW[dateOf(p.postDate).getDay()]);
     if (dow.length >= 3 && dow[0][1] > overall * 1.15) out.push({tone:"info", text:`Posts on <b>${dow[0][0]}</b> do best (${pct(dow[0][1])}). Put the strongest content there.`});
+    const slot = group(p => slotOf(p.time));
+    if (slot.length >= 2 && slot[0][1] > overall * 1.1) out.push({tone:"info", text:`<b>${slot[0][0]}</b> posts do best (${pct(slot[0][1])} across ${slot[0][2]} posts)${slot[slot.length-1][2] >= 2 ? `; ${slot[slot.length-1][0].toLowerCase()} is weakest (${pct(slot[slot.length-1][1])})` : ""}.`});
+    const combo = group(p => slotOf(p.time) ? DOW[dateOf(p.postDate).getDay()] + " " + slotOf(p.time).toLowerCase() : null);
+    if (combo.length >= 3 && combo[0][1] > overall * 1.2) out.push({tone:"good", text:`Best posting window so far: <b>${combo[0][0]}</b> (${pct(combo[0][1])}, ${combo[0][2]} posts).`});
+    const cta = group(p => p.cta);
+    if (cta.length >= 2) {
+      out.push({tone:"info", text:`<b>${esc(cta[0][0])}</b> calls to action get the most engagement (${pct(cta[0][1])})${cta[cta.length-1][1] < overall * .8 ? `; <b>${esc(cta[cta.length-1][0])}</b> the least` : ""}.`});
+      const clk = {}; recent.filter(p => p.cta && num(p.clicks) != null).forEach(p => (clk[p.cta] = clk[p.cta] || []).push(num(p.clicks)));
+      const cl = Object.entries(clk).filter(([, v]) => v.length >= 2).map(([k, v]) => [k, avg(v)]).sort((a,b) => b[1] - a[1]);
+      if (cl.length >= 2 && cl[0][0] !== cta[0][0]) out.push({tone:"info", text:`For clicks, <b>${esc(cl[0][0])}</b> works best (${fmtN(cl[0][1])} per post).`});
+    }
+    const ideaScores = {}; scored.forEach(x => { if (x.p.ideaId) (ideaScores[x.p.ideaId] = ideaScores[x.p.ideaId] || []).push(x.er); });
+    const bestIdea = Object.entries(ideaScores).map(([id, v]) => [D.ideas.find(i => i.id === id), avg(v), v.length]).filter(x => x[0]).sort((a,b) => b[1] - a[1])[0];
+    if (bestIdea && bestIdea[1] > overall) out.push({tone:"good", text:`Best idea so far: <b>${esc(bestIdea[0].title)}</b> (${pct(bestIdea[1])} across ${plural(bestIdea[2], "post")}). Reuse the hook or make a part 2.`});
     const best = scored.slice().sort((a,b) => b.er - a.er)[0];
     out.push({tone:"good", text:`Best post in the last 90 days: <b>${esc(best.p.title)}</b> (${pct(best.er)} engagement, ${fmtN(num(best.p.reach) || num(best.p.views))} reach). Make a follow-up or a part 2.`, id:best.p.id});
   } else if (recent.length) {
@@ -1077,7 +1103,7 @@ function renderPost(){
   const fmts = c ? formatsOf(c) : [];
   const {focus, fromIdea, ...preset} = route.preset || {};
   const p = existing ? clone(existing) : Object.assign({id:uid(), clientId:c ? c.id : "", title:"", pillar:"", series:"", platform:fmts[0] || "Shoot", status:"Planned", shootDate:"", postDate:"", time:"", location:"",
-    hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:""}, preset);
+    hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:"", cta:"", ideaId: fromIdea || ""}, preset);
   const shoot = isShoot(p);
   const clientChoices = liveClients().concat(c && CLOSED.has(c.status) ? [c] : []);
   const chOpts = list => list.map(x => `<option value="${esc(x.id)}" ${c && x.id === c.id ? "selected" : ""}>${esc(wsLabel(x))}</option>`).join("");
@@ -1095,6 +1121,7 @@ function renderPost(){
         <div class="f"><label for="i-status">Status</label><select id="i-status" name="status">${opt(STATUSES, p.status)}</select></div>
         <div class="f"><label for="i-pillar">Pillar</label><select id="i-pillar" name="pillar"></select></div>
         <div class="f"><label for="i-series">Series</label><input id="i-series" name="series" list="seriesList" value="${esc(p.series)}" autocomplete="off"><datalist id="seriesList"></datalist></div>
+        <div class="f wide"><label for="i-idea">From idea</label><select id="i-idea" name="ideaId"></select></div>
         <div class="f wide"><label for="i-hook">Hook (first 3 seconds)</label><input id="i-hook" name="hook" value="${esc(p.hook)}" autocomplete="off" placeholder="The line or image you open on"></div>
       </div></section>
     <section class="sec" id="pl-dates"><h2 class="sec-h">Dates</h2>
@@ -1112,6 +1139,7 @@ function renderPost(){
         <div class="f wide"><label for="i-script">Script <span class="cnt" id="wordCount"></span></label><textarea id="i-script" name="script" class="script" style="min-height:200px" placeholder="Hook, then the story, then the call to action.">${esc(p.script)}</textarea></div>
         <div class="f wide"><label for="i-caption">Caption <span class="cnt" id="capCount"></span></label><textarea id="i-caption" name="caption" class="caption" placeholder="First line is the hook. End with a call to action (book, visit, comment, save).">${esc(p.caption)}</textarea></div>
         <div class="f wide"><label for="i-tags">Hashtags <span class="cnt" id="tagCount"></span></label><input id="i-tags" name="hashtags" value="${esc(p.hashtags)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="#yourcity #cocktails"></div>
+        <div class="f"><label for="i-cta">Call to action</label><select id="i-cta" name="cta"><option value="">None</option>${CTAS.concat(p.cta && !CTAS.includes(p.cta) ? [p.cta] : []).map(x => `<option ${x===p.cta?"selected":""}>${esc(x)}</option>`).join("")}</select></div>
       </div></section>
     <section class="sec" id="pl-approve"><h2 class="sec-h">Assets & approval</h2>
       <div class="fg">
@@ -1139,6 +1167,9 @@ function renderPost(){
     const pills = c ? (c.pillars || []).filter(Boolean) : [];
     $("#i-pillar").innerHTML = opt(pills.concat(pi && !pills.includes(pi) ? [pi] : []), pi, "None");
     $("#seriesList").innerHTML = (c?.series || []).map(x => `<option value="${esc(x)}">`).join("");
+    const idv = $("#i-idea").value || p.ideaId, ids = c ? ideasOf(c.id).slice().sort((a,b) => (a.title||"").localeCompare(b.title||"")) : [];
+    const cur = idv && !ids.find(i => i.id === idv) ? D.ideas.find(i => i.id === idv) : null;
+    $("#i-idea").innerHTML = `<option value="">None</option>` + ids.concat(cur ? [cur] : []).map(i => `<option value="${esc(i.id)}" ${i.id===idv?"selected":""}>${esc(i.title)}</option>`).join("");
     $("#eyebrow").textContent = (c ? wsLabel(c) : "Choose a client or project") + (existing ? (shoot ? " · Shoot day" : " · Post planner") : " · Plan a post");
   };
   fillLists();
@@ -1178,7 +1209,6 @@ function renderPost(){
     data.projectId = isProject(c) ? c.id : "";
     Object.assign(p, data, {title:data.title.trim()});
     for (const [k] of NUMS) p[k] = num(data[k]);
-    if (!existing && fromIdea) { const idea = D.ideas.find(x => x.id === fromIdea); if (idea) { idea.used = (idea.used || 0) + 1; await save("ideas", idea); } }
     await save("posts", p); dirty = false; setKV("lastClient", c.id);
     toast(existing ? "Saved." : `Added to ${wsLabel(c)}.`);
     history.length > 1 ? history.back() : go({name:"client", id:c.id, sub:"today"});
@@ -1187,13 +1217,14 @@ function renderPost(){
 }
 
 /* ---------- Ideas ---------- */
-let ideaFilter = "", ideaQ = "";
+let ideaFilter = "", ideaQ = "", ideaSort = "unused";
 function renderIdeas(c){
   const body = $("#planBody");
   const pillars = (c.pillars || []).filter(Boolean);
   if (ideaFilter && !pillars.includes(ideaFilter)) ideaFilter = "";
   body.innerHTML = `<div class="ideas-top">
       <input class="field-s" id="iq" type="search" placeholder="Search ideas" aria-label="Search ideas" value="${esc(ideaQ)}">
+      <select class="field-s" id="isort" aria-label="Sort ideas" style="flex:0 1 190px"><option value="unused" ${ideaSort==="unused"?"selected":""}>Unused first</option><option value="best" ${ideaSort==="best"?"selected":""}>Best results first</option></select>
       <details class="add-idea"><summary class="btn small">Add an idea</summary>
         <form id="ideaF" class="fg" style="margin-top:10px">
           <div class="f wide"><label for="n-title">Title</label><input id="n-title" name="title" required></div>
@@ -1207,11 +1238,18 @@ function renderIdeas(c){
   const draw = () => {
     const q = ideaQ.toLowerCase();
     const list = ideasOf(c.id).filter(i => (!ideaFilter || i.pillar === ideaFilter) && (!q || [i.title, i.hook, i.notes, i.format].join(" ").toLowerCase().includes(q)))
-      .sort((a,b) => ((a.used?1:0) - (b.used?1:0)) || ((pillars.indexOf(a.pillar)+1||99) - (pillars.indexOf(b.pillar)+1||99)));
+      .sort(ideaSort === "best"
+        ? (a,b) => ((ideaPerf(b.id).avgEr ?? -1) - (ideaPerf(a.id).avgEr ?? -1)) || (ideaTimes(b) - ideaTimes(a))
+        : (a,b) => ((ideaTimes(a)?1:0) - (ideaTimes(b)?1:0)) || ((pillars.indexOf(a.pillar)+1||99) - (pillars.indexOf(b.pillar)+1||99)));
+    const perfLine = i => { const f = ideaPerf(i.id), n = ideaTimes(i);
+      if (f.scored) return `<p class="iperf"><b>${pct(f.avgEr)}</b> avg engagement · ${plural(f.posted, "post")} · ${fmtN(f.reach)} reach${f.best ? ` · best: <button class="linkbtn" type="button" data-item="${esc(f.best.id)}">${esc(f.best.title)}</button>` : ""}</p>`;
+      if (f.posted) return `<p class="iperf muted">Posted ${plural(f.posted, "time")}. Add the results to see how it did.</p>`;
+      return n ? `<p class="iperf muted">Scheduled ${n}×, not posted yet.</p>` : ""; };
     $("#ideaList").innerHTML = list.length ? list.map(i => `<li class="idea ${pillarIdx(c, i.pillar)}" data-id="${esc(i.id)}">
       <div class="ib"><h3>${esc(i.title)}</h3>${i.hook ? `<p class="hook">“${esc(i.hook)}”</p>` : ""}<p class="muted small">${esc([i.format, i.notes].filter(Boolean).join(" — "))}</p>
-        <div class="im">${pillarDot(c, i.pillar)}<span>${esc(i.pillar || "No pillar")}</span>${i.used ? `<span class="used">Scheduled ${i.used}×</span>` : ""}</div></div>
+        ${perfLine(i)}<div class="im">${pillarDot(c, i.pillar)}<span>${esc(i.pillar || "No pillar")}</span>${ideaTimes(i) ? `<span class="used">Used ${ideaTimes(i)}×</span>` : ""}</div></div>
       <div class="ia btnrow"><button class="btn small" type="button" data-sched>Schedule</button><button class="btn small ghost danger" type="button" data-del aria-label="Delete idea">Delete</button></div></li>`).join("") : `<li class="muted" style="padding:16px 4px">No ideas match.</li>`;
+    $$("#ideaList [data-item]").forEach(b => b.onclick = () => openPost(b.dataset.item));
     $$("#ideaList [data-sched]").forEach(b => b.onclick = () => {
       const li = b.closest("li"), idea = D.ideas.find(x => x.id === li.dataset.id);
       const fm = formatsOf(c);
@@ -1224,6 +1262,7 @@ function renderIdeas(c){
     });
   };
   $("#iq").oninput = e => { ideaQ = e.target.value; draw(); };
+  $("#isort").onchange = e => { ideaSort = e.target.value; draw(); };
   $$("#ideaPills button").forEach(b => b.onclick = () => { ideaFilter = b.dataset.p; $$("#ideaPills button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); draw(); });
   $("#ideaF").onsubmit = async ev => {
     ev.preventDefault(); const d = Object.fromEntries(new FormData(ev.target).entries());
@@ -1255,6 +1294,7 @@ function renderResults(c){
       ${proj ? `<span class="muted small">Whole project${c.startDate ? ": " + esc(fmtDate(c.startDate)) + " – " + esc(c.endDate ? fmtDate(c.endDate) : "now") : ""}</span>` : `<div class="seg mini" role="group" aria-label="Period">${[[30,"30 days"],[90,"90 days"],[0,"All"]].map(([v,l]) => `<button type="button" data-per="${v}" aria-pressed="${resPeriod===v}">${l}</button>`).join("")}</div>`}
       <select class="field-s" id="rPlat" aria-label="Platform" style="width:auto;min-height:36px;padding:6px 10px"><option value="">All platforms</option>${plats.map(g => `<option ${g===resPlat?"selected":""}>${esc(g)}</option>`).join("")}</select>
       <span style="flex:1"></span>
+      <button class="btn small" type="button" id="rCsv">Import CSV</button>
       <button class="btn small" type="button" id="rReport">${proj ? "Wrap report" : "Monthly report"}</button>
       <button class="btn small primary" type="button" id="rLog">Log a post</button></div>
     <div class="kpis"><div><div class="label">Posts</div><div class="v">${period.length}</div><div class="d">${proj ? "this project" : per ? "last " + per + " days" : "all time"}</div></div>
@@ -1263,6 +1303,7 @@ function renderResults(c){
       <div><div class="label">Followers</div><div class="v">${gained == null ? "—" : (gained >= 0 ? "+" : "") + fmtN(gained)}</div><div class="d">${proj ? (parentOf(c) ? "on " + esc(parentOf(c).name) + " during the project" : "during the project") : resPlat || "all platforms"}</div></div></div>
     <div class="res-grid"><div class="res-main">
       <div class="card"><div class="label">Follower growth</div><div class="chart">${growthChart(c, resPlat)}</div></div>
+      ${timeGrid(scored)}
       <div><div class="wk-head"><h2>Post log</h2><span class="muted small">${plural(posted.length, "posted item")}</span></div>
       ${posted.length ? `<ul class="rl">${posted.slice(0, 120).map(p => { const e = erOf(p); return `<li><button type="button" data-item="${esc(p.id)}"><span class="t">${pillarDot(c, p.pillar)}${esc(p.title)}</span><span class="er">${e != null ? pct(e) : `<span class="missing small">Add numbers</span>`}</span>
           <span class="m">${esc([shortDate(p.postDate), p.platform, p.pillar].filter(Boolean).join(" · "))}</span><span class="nums">${hasNums(p) ? `${fmtN(num(p.reach) || num(p.views))} reach · ${fmtN(interactions(p))} int.` : ""}</span></button></li>`; }).join("")}</ul>`
@@ -1272,12 +1313,15 @@ function renderResults(c){
         ${(c.targets || []).some(x => x.metric === "custom") ? `<form id="actF" class="act-f">${(c.targets || []).filter(x => x.metric === "custom").map(x => `<label>${esc(metricLabel(x))}<input type="number" inputmode="decimal" min="0" name="${esc(x.id)}" value="${esc(x.actual ?? "")}" placeholder="Actual"></label>`).join("")}<button class="btn small" type="submit">Update actuals</button></form>` : ""}</div>` : ""}
       <div class="card"><div class="label">${proj ? "How it’s going" : "How to grow " + esc(c.name)}</div>${ins.length ? `<ul class="ins" style="margin-top:8px">${ins.map(i => `<li class="t-${i.tone}">${i.id ? `<button class="linkbtn" type="button" data-item="${esc(i.id)}">${i.text}</button>` : i.text}</li>`).join("")}</ul>` : `<p class="muted small">Insights appear once there are posts with results and a couple of follower counts.</p>`}</div>
       ${top.length ? `<div class="card"><div class="label">Top posts</div><table class="tbl" style="margin-top:6px"><thead><tr><th>Post</th><th class="n">Eng.</th></tr></thead><tbody>${top.map(p => `<tr><td><button class="linkbtn" type="button" data-item="${esc(p.id)}">${esc(p.title)}</button><div class="muted small">${esc(p.platform)}</div></td><td class="n">${pct(erOf(p))}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      ${breakdown("By call to action", scored, p => p.cta, "CTA", true)}
+      ${ideaTable(c, scored)}
       ${Object.keys(byPillar).length ? `<div class="card"><div class="label">By pillar</div><table class="tbl" style="margin-top:6px"><thead><tr><th>Pillar</th><th class="n">Posts</th><th class="n">Avg eng.</th></tr></thead><tbody>${Object.entries(byPillar).sort((a,b) => avg(b[1]) - avg(a[1])).map(([k, v]) => `<tr><td>${pillarDot(c, k)}${esc(k)}</td><td class="n">${v.length}</td><td class="n">${pct(avg(v))}</td></tr>`).join("")}</tbody></table></div>` : ""}
     </div></div>`;
   $$("[data-per]", body).forEach(b => b.onclick = () => { resPeriod = Number(b.dataset.per); renderResults(c); });
   $("#rPlat").onchange = e => { resPlat = e.target.value; renderResults(c); };
   $("#rLog").onclick = () => go({name:"post", id:"", clientId:c.id, isNew:true, preset:{status:"Posted", postDate:t, focus:"results"}});
   $("#rReport").onclick = () => proj ? wrapDialog(c) : reportDialog(c);
+  $("#rCsv").onclick = () => csvDialog(c);
   if ($("#actF")) $("#actF").onsubmit = async ev => {
     ev.preventDefault(); const fd = new FormData(ev.target);
     for (const x of c.targets) if (x.metric === "custom") x.actual = num(fd.get(x.id));
@@ -1286,6 +1330,33 @@ function renderResults(c){
   $$("[data-sub]", body).forEach(b => b.onclick = () => go({name:"client", id:c.id, sub:b.dataset.sub}, {replace:true}));
   $$("[data-item]", body).forEach(b => b.onclick = () => openPost(b.dataset.item));
 }
+/* v1.4: average engagement by day and time of day */
+function timeGrid(scored){
+  const withT = scored.filter(p => slotOf(p.time));
+  if (withT.length < 4) return `<div class="card"><div class="label">When to post</div><p class="muted small" style="margin:6px 0 0">Add post times and results for at least 4 posts to see which days and times work best.</p></div>`;
+  const cell = {}; withT.forEach(p => { const k = dateOf(p.postDate).getDay() + "|" + slotOf(p.time); (cell[k] = cell[k] || []).push(erOf(p)); });
+  const vals = Object.values(cell).map(avg), hi = Math.max(...vals), lo = Math.min(...vals);
+  const days = [1,2,3,4,5,6,0];
+  return `<div class="card"><div class="label">When to post</div><p class="muted small" style="margin:4px 0 8px">Average engagement by day and time of day. Darker is better; the number under each rate is how many posts it's based on.</p>
+    <div class="tgrid" role="table" aria-label="Average engagement by day and time of day"><div role="row" class="tg-r"><span></span>${TIME_SLOTS.map(([n]) => `<span role="columnheader" class="tg-h">${n}</span>`).join("")}</div>
+    ${days.map(d => `<div role="row" class="tg-r"><span role="rowheader" class="tg-h">${DOW[d]}</span>${TIME_SLOTS.map(([n]) => { const v = cell[d + "|" + n]; if (!v) return `<span role="cell" class="tg-c empty"></span>`; const a = avg(v), k = hi > lo ? (a - lo) / (hi - lo) : 1;
+      return `<span role="cell" class="tg-c" style="--k:${(0.15 + k * .85).toFixed(2)}" title="${DOW[d]} ${n.toLowerCase()}: ${pct(a)} average over ${plural(v.length, "post")}"><b>${pct(a)}</b><i>${v.length}</i></span>`; }).join("")}</div>`).join("")}</div></div>`;
+}
+function breakdown(title, scored, key, col, clicks){
+  const m = {}; scored.forEach(p => { const k = key(p); if (k) (m[k] = m[k] || []).push(p); });
+  const rows = Object.entries(m).sort((a,b) => avg(b[1].map(erOf)) - avg(a[1].map(erOf)));
+  if (!rows.length) return "";
+  return `<div class="card"><div class="label">${esc(title)}</div><table class="tbl" style="margin-top:6px"><thead><tr><th>${esc(col)}</th><th class="n">Posts</th><th class="n">Avg eng.</th>${clicks ? `<th class="n">Clicks / post</th>` : ""}</tr></thead><tbody>${rows.map(([k, v]) => { const cl = v.map(p => num(p.clicks)).filter(x => x != null);
+    return `<tr><td>${esc(k)}</td><td class="n">${v.length}</td><td class="n">${pct(avg(v.map(erOf)))}</td>${clicks ? `<td class="n">${cl.length ? fmtN(avg(cl)) : "—"}</td>` : ""}</tr>`; }).join("")}</tbody></table></div>`;
+}
+function ideaTable(c, scored){
+  const m = {}; scored.forEach(p => { if (p.ideaId && D.ideas.find(i => i.id === p.ideaId)) (m[p.ideaId] = m[p.ideaId] || []).push(erOf(p)); });
+  const rows = Object.entries(m).map(([id, v]) => [D.ideas.find(i => i.id === id), avg(v), v.length]).sort((a,b) => b[1] - a[1]).slice(0, 6);
+  if (!rows.length) return "";
+  return `<div class="card"><div class="label">Best ideas</div><table class="tbl" style="margin-top:6px"><thead><tr><th>Idea</th><th class="n">Posts</th><th class="n">Avg eng.</th></tr></thead><tbody>${rows.map(([i, a, n]) => `<tr><td>${esc(i.title)}</td><td class="n">${n}</td><td class="n">${pct(a)}</td></tr>`).join("")}</tbody></table>
+    <p style="margin:8px 0 0"><button class="linkbtn small" type="button" data-sub="ideas">All ideas</button></p></div>`;
+}
+
 function growthChart(c, only){
   const plats = (c.platforms || []).filter(g => (!only || g === only) && mOf(c.id, g).length);
   if (!plats.some(g => mOf(c.id, g).length >= 2)) return `<p class="muted small" style="margin:8px 0 0">Log follower counts on Today at least twice to see the trend.</p>`;
@@ -1312,6 +1383,144 @@ function growthChart(c, only){
   }
   s += `</svg><div class="chart-key">${plats.map(g => `<span><i style="background:var(--pl-${PLATFORM_GROUPS.indexOf(g)})"></i>${esc(g)}</span>`).join("")}${goals.some(g => g.by) ? `<span><i style="background:none;border-top:2px dashed var(--muted);height:0"></i>Goal pace</span>` : ""}</div>`;
   return s;
+}
+
+/* =====================================================================
+   v1.4: import post results from a CSV export (Meta Business Suite,
+   Instagram, TikTok, YouTube Studio or your own spreadsheet)
+   ===================================================================== */
+function parseCSV(text){
+  text = text.replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/, 1)[0] || "";
+  const delim = [",", "\t", ";"].map(d => [d, first.split(d).length]).sort((a,b) => b[1] - a[1])[0][0];
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i+1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(f); f = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i+1] === "\n") i++; row.push(f); f = ""; if (row.some(x => x.trim())) rows.push(row); row = []; }
+    else f += ch;
+  }
+  row.push(f); if (row.some(x => x.trim())) rows.push(row);
+  return rows;
+}
+const CSV_COLS = {
+  link:["permalink","link","url","videolink","postlink","posturl"],
+  date:["publishtime","posttime","publishdate","postdate","createtime","publishedat","datepublished","date","time","posted"],
+  caption:["description","caption","title","videotitle","posttitle","text","message"],
+  type:["posttype","type","format","contenttype","mediatype"],
+  reach:["reach","accountsreached","uniquereach"],
+  views:["views","plays","videoviews","totalviews","impressions"],
+  likes:["likes","totallikes","reactions","likesandreactions"],
+  comments:["comments","totalcomments"],
+  shares:["shares","totalshares"],
+  saves:["saves","totalsaves","saved"],
+  follows:["follows","newfollowers","followsfromthispost","followersgained"],
+  clicks:["linkclicks","clicks","websiteclicks","profilevisits","profileviews"]
+};
+function mapColumns(header){
+  const norm = header.map(h => String(h).toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const used = new Set(), map = {};
+  for (const [k, al] of Object.entries(CSV_COLS)) {
+    let i = -1;
+    for (const a of al) { i = norm.findIndex((h, j) => !used.has(j) && h === a); if (i >= 0) break; }
+    if (i < 0) for (const a of al) { if (a.length < 4) continue; i = norm.findIndex((h, j) => !used.has(j) && h.includes(a)); if (i >= 0) break; }
+    if (i >= 0) { map[k] = i; used.add(i); }
+  }
+  return map;
+}
+const csvNum = v => { if (v == null) return null; let x = String(v).trim().replace(/,/g, "").replace(/%$/, ""); if (!x || x === "--" || x === "-") return null; const m = x.match(/^(-?[\d.]+)\s*([kKmM])?$/); if (!m) return null; let n = Number(m[1]); if (m[2]) n *= /k/i.test(m[2]) ? 1e3 : 1e6; return isNaN(n) ? null : Math.round(n); };
+function parseWhen(v){
+  v = String(v || "").trim(); if (!v) return {date:"", time:""};
+  let m = v.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2}))?/);
+  if (m) return {date:`${m[1]}-${m[2]}-${m[3]}`, time:m[4] ? `${m[4].padStart(2,"0")}:${m[5]}` : ""};
+  m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:,?\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]m)?)?/i);
+  if (m) { let y = Number(m[3]); if (y < 100) y += 2000; let h = m[4] ? Number(m[4]) : null; if (h != null && m[6]) { if (/pm/i.test(m[6]) && h < 12) h += 12; if (/am/i.test(m[6]) && h === 12) h = 0; }
+    return {date:`${y}-${m[1].padStart(2,"0")}-${m[2].padStart(2,"0")}`, time: h != null ? `${String(h).padStart(2,"0")}:${m[5]}` : ""}; }
+  const d = new Date(v); if (!isNaN(d)) return {date:isoOf(d), time:/\d:\d\d/.test(v) ? `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}` : ""};
+  return {date:"", time:""};
+}
+const normLink = u => String(u || "").trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+const wordSet = s => new Set(String(s || "").toLowerCase().match(/[a-z0-9']{3,}/g) || []);
+function guessFormat(c, type, caption){
+  const fm = formatsOf(c), t = String(type || "").toLowerCase();
+  const pick = re => fm.find(x => re.test(x));
+  return (/reel/.test(t) && pick(/Instagram Reel|Facebook Reel/)) || (/carousel|album/.test(t) && pick(/Carousel/)) || (/stor/.test(t) && pick(/Story/)) ||
+    (/short/.test(t) && pick(/YouTube Short/)) || (/tiktok|video/.test(t) && pick(/TikTok/)) || (/photo|image|post|status/.test(t) && pick(/Instagram Post|Facebook Post/)) || null;
+}
+function csvDialog(c){
+  const body = $("#planBody");
+  $("#csvBox")?.remove();
+  const box = document.createElement("div"); box.className = "card"; box.id = "csvBox"; box.style.marginBottom = "12px";
+  const fm = formatsOf(c);
+  box.innerHTML = `<h2>Import results from a CSV</h2>
+    <p>Export post results as a CSV from Meta Business Suite (Insights → Content → Export), TikTok, YouTube Studio or your own spreadsheet, then choose the file. Client HQ matches each row to a post by its link, or by date and caption, and you confirm each row before anything changes.</p>
+    <div class="btnrow"><label class="btn filebtn primary"><input type="file" accept=".csv,text/csv,.tsv,text/tab-separated-values" id="csvIn">Choose CSV file</label>
+      <label class="small muted" style="display:flex;gap:6px;align-items:center">New posts as <select class="field-s" id="csvFmt" style="width:auto;min-height:36px;padding:6px 8px">${fm.map(x => `<option>${esc(x)}</option>`).join("")}</select></label>
+      <button class="btn ghost" type="button" id="csvX">Close</button></div>
+    <div id="csvOut"></div>`;
+  body.prepend(box); box.scrollIntoView({block:"nearest"});
+  $("#csvX").onclick = () => box.remove();
+  $("#csvIn").onchange = async ev => {
+    const file = ev.target.files[0]; ev.target.value = ""; if (!file) return;
+    const rows = parseCSV(await file.text());
+    if (rows.length < 2) { $("#csvOut").innerHTML = `<p class="warn">That file has no data rows.</p>`; return; }
+    const map = mapColumns(rows[0]);
+    const metricCols = ["reach","views","likes","comments","shares","saves","follows","clicks"].filter(k => k in map);
+    if (!metricCols.length) { $("#csvOut").innerHTML = `<p class="warn">No result columns found (reach, views, likes, comments, shares, saves). Check that this is a post results export.</p>`; return; }
+    const ps = postsOf(c.id).filter(p => !isShoot(p));
+    const byLink = new Map(ps.filter(p => p.link).map(p => [normLink(p.link), p]));
+    const taken = new Set();
+    const items = rows.slice(1).map(r => {
+      const g = k => k in map ? r[map[k]] : "";
+      const when = parseWhen(g("date")), link = g("link").trim(), caption = g("caption").trim();
+      const nums = Object.fromEntries(metricCols.map(k => [k, csvNum(g(k))]));
+      if (!Object.values(nums).some(v => v != null)) return null;
+      let match = link && byLink.get(normLink(link)), how = match ? "link" : "";
+      if (!match && when.date) {
+        const same = ps.filter(p => p.postDate === when.date && !taken.has(p.id));
+        if (same.length === 1) { match = same[0]; how = "date"; }
+        else if (same.length > 1) { const w = wordSet(caption); const best = same.map(p => [p, [...wordSet(p.title + " " + (p.caption || "") + " " + (p.hook || ""))].filter(x => w.has(x)).length]).sort((a,b) => b[1] - a[1])[0]; if (best && best[1] > 0) { match = best[0]; how = "caption"; } }
+      }
+      if (match) taken.add(match.id);
+      const near = when.date ? ps.filter(p => Math.abs(daysBetween(p.postDate || when.date, when.date)) <= 3).sort((a,b) => Math.abs(daysBetween(a.postDate, when.date)) - Math.abs(daysBetween(b.postDate, when.date))) : [];
+      return {when, link, caption, nums, type:g("type"), match, how, options:[...new Set([match, ...near].filter(Boolean))].slice(0, 12)};
+    }).filter(Boolean);
+    if (!items.length) { $("#csvOut").innerHTML = `<p class="warn">No rows with numbers in that file.</p>`; return; }
+    const tmp = it => { const e = erOf(it.nums); return e != null ? pct(e) : "—"; };
+    $("#csvOut").innerHTML = `<p class="small" style="margin:14px 0 8px"><b>${plural(items.length, "row")}</b> read · ${items.filter(i => i.match).length} matched to existing posts · columns found: ${esc(Object.keys(map).join(", "))}</p>
+      <div class="tw"><table class="tbl csv-t"><thead><tr><th>Date</th><th>Post in the file</th><th class="n">Reach / views</th><th class="n">Eng.</th><th>What to do</th></tr></thead><tbody>
+      ${items.map((it, n) => `<tr><td>${esc(it.when.date ? shortDate(it.when.date) : "—")}${it.when.time ? `<div class="muted small">${esc(fmtTime(it.when.time))}</div>` : ""}</td>
+        <td><div class="clip">${esc(it.caption || it.link || "(no caption)")}</div>${it.how ? `<div class="muted small">matched by ${it.how}</div>` : ""}</td>
+        <td class="n">${fmtN(it.nums.reach ?? it.nums.views)}</td><td class="n">${tmp(it)}</td>
+        <td><select data-row="${n}" aria-label="Action for row ${n + 1}"><option value="skip">Skip</option><option value="new" ${!it.match ? "selected" : ""}>Add as a new posted item</option>${it.options.map(p => `<option value="${esc(p.id)}" ${it.match && p.id === it.match.id ? "selected" : ""}>Update: ${esc(p.title)} (${esc(shortDate(p.postDate))})</option>`).join("")}</select></td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="btnrow" style="margin-top:12px"><button class="btn primary" type="button" id="csvGo">Apply</button><span class="muted small">Only the numbers in the file are changed. Empty cells keep what’s there.</span></div>`;
+    $("#csvGo").onclick = async () => {
+      let up = 0, add = 0; const fmt = $("#csvFmt").value || fm[0] || "Instagram Post";
+      for (const sel of $$("#csvOut [data-row]")) {
+        const it = items[Number(sel.dataset.row)], v = sel.value;
+        if (v === "skip") continue;
+        if (v === "new") {
+          const title = (it.caption.split(/\r?\n/)[0] || "").slice(0, 70).trim() || `Imported post ${it.when.date ? shortDate(it.when.date) : ""}`.trim();
+          const p = {id:uid(), clientId: parentOf(c) ? parentOf(c).id : c.id, projectId: isProject(c) ? c.id : "", title, pillar:"", series:"", platform: guessFormat(c, it.type) || fmt, status:"Posted",
+            shootDate:"", postDate: it.when.date || today(), time: it.when.time, location:"", hook:"", shotList:"", script:"", caption: it.caption, hashtags:"", assets:"", approval:"", notes:"Imported from CSV", link: it.link, cta:"", ideaId:""};
+          for (const [k, x] of Object.entries(it.nums)) p[k] = x;
+          await save("posts", p); add++;
+        } else {
+          const p = D.posts.find(x => x.id === v); if (!p) continue;
+          for (const [k, x] of Object.entries(it.nums)) if (x != null) p[k] = x;
+          if (!p.link && it.link) p.link = it.link;
+          if (!p.time && it.when.time) p.time = it.when.time;
+          if (!p.postDate && it.when.date) p.postDate = it.when.date;
+          p.status = "Posted";
+          await save("posts", p); up++;
+        }
+      }
+      toast(`Updated ${plural(up, "post")}, added ${add}.`); renderResults(c);
+    };
+  };
 }
 
 /* monthly report as Markdown, ready to send or paste into an email */
@@ -1919,10 +2128,18 @@ async function loadSample(){
     [P[2],"Instagram Reel","3 questions with Chef Tony",4200,281,38,25,40,15],[P[1],"Instagram Reel","Open to close",8800,610,52,88,151,47],
     [P[3],"Instagram Reel","Happy hour in 15 seconds",2600,98,7,19,15,4],[P[4],"TikTok","Pairing guide: wings and beer",7300,433,35,62,120,30]
   ];
+  // v1.4: varied post times, calls to action, and links back to the ideas they came from
+  const times = ["17:30","12:15","19:00","11:30","20:30","12:30","18:00","21:30","17:00","09:30","12:00","19:30","08:30","18:30"];
+  const ctas = ["Book / reserve","Visit us","Comment","Buy tickets","Order / buy","Save / share","Visit us","Comment","Book / reserve","Visit us","Comment","Book / reserve","Order / buy","Save / share"];
+  const fromIdea = {"Old Fashioned, start to finish":"Signature cocktail build", "Smoked rosemary margarita build":"Signature cocktail build", "Friday night in 30 seconds":"Open to close", "Open to close":"Open to close",
+    "Meet the team: bar staff":"Meet the team", "3 questions with Chef Tony":"Meet the team", "How to order like a regular":"How to order like a regular", "Happy hour in 15 seconds":"Happy hour in 15 seconds",
+    "Guest photo of the week":"Guest photo of the week", "Pairing guide: wings and beer":"Pairing guide", "Prep day POV":"Prep day"};
+  const ideaFor = title => { const k = fromIdea[title]; return k ? (ideasOf(c.id).find(i => i.title.startsWith(k)) || {}).id || "" : ""; };
   for (let i = 0; i < hist.length; i++) {
     const [pillar, platform, title, reach, likes, comments, shares, saves, follows] = hist[i];
-    await save("posts", {id:uid(), clientId:c.id, title, pillar, series:"", platform, status:"Posted", shootDate:"", postDate:isoOf(addDays(t, -4 - i * 4)), time:"12:00", location:"",
-      hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:"", reach, views:Math.round(reach * 1.4), likes, comments, shares, saves, follows, clicks:Math.round(reach / 120)});
+    await save("posts", {id:uid(), clientId:c.id, title, pillar, series:"", platform, status:"Posted", shootDate:"", postDate:isoOf(addDays(t, -4 - i * 4)), time:times[i % times.length], location:"",
+      hook:"", shotList:"", script:"", caption:"", hashtags:"", assets:"", approval:"", notes:"", link:"", cta:ctas[i % ctas.length], ideaId:ideaFor(title),
+      reach, views:Math.round(reach * 1.4), likes, comments, shares, saves, follows, clicks:Math.round(reach / (ctas[i % ctas.length] === "Book / reserve" ? 70 : 140))});
   }
   // this week and next
   const mon = mondayOf(t);

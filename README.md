@@ -1,4 +1,4 @@
-# Client HQ: Phase 1 (v1.3.4)
+# Client HQ: Phase 1 (v1.4.0)
 
 A social media manager's workspace that installs on your iPhone, iPad Pro or Mac like an app. It's built on the Whiskey Student engine. Each **client is a project**, and every project opens on the same baseline workspace:
 
@@ -36,6 +36,15 @@ On a new device with no data, Home shows a **welcome page** instead: what a clie
 **Profile (v1.3.2):** More → Profile holds your name and business name. Home greets you by first name ("Good afternoon, Naku"), with the business name above it. The date sits under **Today**. Monthly and wrap reports end with "Prepared by Naku Mayo, Mayo2Media". The welcome page on a new device asks for both (optional).
 
 **Tabs:** Home · Clients · + New post · Week · More. **Field notes** and **Data and backup** are under **More**.
+
+## Smarter results (v1.4)
+
+- **Ideas → posts → performance.** A post remembers the idea it came from: **Schedule** on an idea fills this in, or you pick it under **From idea** in the planner (older posts work too). Each idea card shows its average engagement, posts, reach and best post. **Best results first** ranks the idea bank by how ideas actually performed.
+- **Calls to action.** A **Call to action** field in the planner: Book / reserve, Visit us, Order / buy, Link in bio, Buy tickets, Comment, Save / share, Send a DM, Follow. Results compares engagement and clicks per post by CTA.
+- **When to post.** Results has a day × time-of-day grid (morning, lunch, afternoon, evening, late night) of average engagement. The insights name the best time of day and the best day-and-time window. Post times come from the planner's time field.
+- **Import results from a CSV.** **Results → Import CSV** reads exports from Meta Business Suite, TikTok, YouTube Studio or your own spreadsheet. It recognises columns like reach, views/plays/impressions, likes, comments, shares, saves, follows and clicks. Each row is matched to a post by its link, or by date and caption. You confirm every row (update a post, add it as a new posted item, or skip) before anything changes. Empty cells never overwrite numbers you already have.
+
+Column names differ between platforms and change over time. If an export isn't recognised, rename its headers to `Date`, `Link`, `Caption`, `Reach`, `Views`, `Likes`, `Comments`, `Shares`, `Saves`.
 
 ## Clients and projects (v1.1 + v1.2)
 
