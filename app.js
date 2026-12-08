@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;
@@ -321,7 +321,7 @@ function countdown(w){
 }
 
 /* ---------------- navigation ---------------- */
-let route = {name:"clients"};   // clients | week | client{id,sub} | post{id,clientId,preset} | newClient | pick | notes | data
+let route = {name:"home"};   // home | more | clients | week | client{id,sub} | post{id,clientId,preset} | newClient | pick | notes | data
 let dirty = false;
 const editing = r => r.name === "post" || r.name === "newClient" || (r.name === "client" && r.sub === "setup");
 const same = (a, b) => a.name === b.name && a.id === b.id && a.sub === b.sub;
@@ -336,7 +336,7 @@ function go(next, {push = true, replace = false} = {}){
   render(); window.scrollTo({top:0});
 }
 window.addEventListener("popstate", ev => {
-  const next = ev.state || {name:"clients"};
+  const next = ev.state || {name:"home"};
   if (editing(route) && dirty) { history.pushState(route, ""); toast("You have unsaved changes.", {label:"Discard", run:() => { dirty = false; go(next, {push:false}); }}); return; }
   route = next; render(); window.scrollTo({top:0});
 });
@@ -359,14 +359,14 @@ function setHeader({eyebrow = "Social media manager", title = null, titleHTML = 
   $("#title").innerHTML = titleHTML != null ? titleHTML : title == null ? `Client <span>HQ</span>` : esc(title);
   $("#backBtn").hidden = !back;
   $("#topActions").innerHTML = actions;
-  const tab = {client:"clients", newClient:"clients", pick:"new", post: route.isNew ? "new" : "clients"}[route.name] || route.name;
+  const tab = {client:"clients", newClient:"clients", pick:"new", notes:"more", data:"more", post: route.isNew ? "new" : "clients"}[route.name] || route.name;
   $$(".tabs button").forEach(b => b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
 }
 $("#backBtn").onclick = () => history.length > 1 ? history.back() : go({name:"clients"});
 
 function render(){
   $("#view").innerHTML = "";
-  ({clients:renderClients, week:renderWeek, client:renderClient, post:renderPost, newClient:renderNewClient, pick:renderPick, notes:renderNotes, data:renderData}[route.name] || renderClients)();
+  ({home:renderHome, more:renderMore, clients:renderClients, week:renderWeek, client:renderClient, post:renderPost, newClient:renderNewClient, pick:renderPick, notes:renderNotes, data:renderData}[route.name] || renderHome)();
 }
 wideMQ.addEventListener("change", () => { if (!editing(route)) render(); });
 
@@ -376,11 +376,145 @@ document.addEventListener("keydown", ev => {
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s" && editing(route)) { ev.preventDefault(); $("form[data-main]")?.requestSubmit(); return; }
   if (typing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === "n") { ev.preventDefault(); newPost(); }
+  else if (ev.key === "h") { ev.preventDefault(); go({name:"home"}); }
   else if (ev.key === "c") { ev.preventDefault(); go({name:"clients"}); }
   else if (ev.key === "w") { ev.preventDefault(); go({name:"week"}); }
   else if (ev.key === "/") { ev.preventDefault(); if (route.name !== "clients") go({name:"clients"}); setTimeout(() => $("#cq")?.focus(), 0); }
   else if (route.name === "client" && /^[1-7]$/.test(ev.key)) { const subs = subsFor(C(route.id)); const x = subs[Number(ev.key) - 1]; if (x) { ev.preventDefault(); go({name:"client", id:route.id, sub:x[0]}, {replace:true}); } }
 });
+
+/* =====================================================================
+   HOME (v1.3): what needs doing today, across every client and project
+   ===================================================================== */
+const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+const wsOfPost = p => (p.projectId && C(p.projectId)) || C(p.clientId);
+const hidden = w => !w || w.status === "Archived" || (parentOf(w) && parentOf(w).status === "Archived");
+/* every dated thing between two days: posts, shoots, deliverables, project milestones */
+function agenda(from, to){
+  const out = [], inR = d => d && d >= from && d <= to;
+  for (const p of D.posts) {
+    const w = wsOfPost(p), d = itemDate(p);
+    if (!inR(d) || hidden(w) || hidden(C(p.clientId))) continue;
+    out.push({date:d, time:p.time || "", kind: isShoot(p) ? "shoot" : "post", w, id:p.id, title:p.title, meta: isShoot(p) ? "Shoot" + (p.location ? " · " + p.location : "") : p.platform, status:p.status});
+  }
+  for (const x of D.deliverables) {
+    const w = C(x.clientId);
+    if (!inR(x.due) || x.status === "Delivered" || hidden(w) || CLOSED.has(w.status)) continue;
+    out.push({date:x.due, time:"", kind:"deliv", w, title:x.name, meta:"Deliverable" + (x.format ? " · " + x.format : ""), status:x.status});
+  }
+  for (const w of D.clients.filter(isProject)) {
+    if (hidden(w) || CLOSED.has(w.status)) continue;
+    [["startDate","Starts"],["launchDate","Goes live"],["endDate","Ends"]].forEach(([k, l]) => { if (inR(w[k])) out.push({date:w[k], time:"", kind:"mile", w, title:w.name, meta:ptype(w)?.label || "Project", pill:l}); });
+  }
+  const order = {mile:0, shoot:1, post:2, deliv:3};
+  return out.sort((a,b) => a.date.localeCompare(b.date) || (a.time || "99").localeCompare(b.time || "99") || order[a.kind] - order[b.kind]);
+}
+function agendaRow(x, withDate){
+  const tag = {shoot:"Shoot", deliv:"Due", mile:"Milestone"}[x.kind];
+  const btn = x.kind === "post" || x.kind === "shoot" ? `data-item="${esc(x.id)}"` : `data-go='${esc(JSON.stringify({id:x.w.id, sub:x.kind === "deliv" ? "deliverables" : "today"}))}'`;
+  return `<li class="slot ag ag-${x.kind}"><span class="tm">${withDate ? esc(shortDate(x.date)) : esc(fmtTime(x.time) || tag || "")}</span>
+    <button class="what" type="button" ${btn}><span class="ti">${esc(x.title)}</span><span class="meta">${avatar(x.w)}<span>${esc(wsLabel(x.w))} · ${esc(x.meta)}</span></span></button>
+    ${x.status ? statusPill(x.status) : x.pill ? `<span class="st st-mile">${esc(x.pill)}</span>` : ""}</li>`;
+}
+function openSlotsToday(){
+  const t = today(), out = [];
+  for (const c of topLevel()) {
+    for (const r of weekRows(c, t)) if (r.type === "open") out.push({w:c, slot:r.slot});
+    for (const p of projectsOf(c.id).filter(isLiveStatus)) for (const r of weekRows(p, t)) if (r.type === "open") out.push({w:p, slot:r.slot});
+  }
+  return out.sort((a,b) => (a.slot.time || "").localeCompare(b.slot.time || ""));
+}
+const logDue = () => liveClients().filter(w => mid(w.id) === w.id && (w.platforms || []).length && !(isProject(w) && w.endDate && w.endDate < today()))
+  .filter(w => { const ll = lastLogDate(w.id); return !ll || daysBetween(ll, today()) >= 7; });
+
+function renderHome(){
+  const v = $("#view");
+  const longDate = new Date().toLocaleDateString(undefined, {weekday:"long", month:"long", day:"numeric"});
+  if (!D.clients.length) return renderWelcome();
+  setHeader({eyebrow:longDate, title:greet(), actions:`<button class="btn small primary" type="button" id="hAdd">Add</button>`});
+  $("#hAdd").onclick = () => go({name:"newClient"});
+  const t = today(), mon = mondayOf(new Date());
+  const top = topLevel(), liveP = liveClients().filter(isProject);
+  const totals = top.reduce((a, c) => { const f = weekFill(c, mon); a.filled += f.filled; a.open += f.open; return a; }, {filled:0, open:0});
+  const attn = top.flatMap(c => attention(c).map(a => ({...a, c}))).concat(liveClients().filter(w => parentOf(w)).flatMap(p => attention(p, {projectOnly:true}).map(a => ({...a, c:p}))))
+    .sort((a,b) => (a.tone === "warn" ? 0 : 1) - (b.tone === "warn" ? 0 : 1));
+  const todays = agenda(t, t), open = openSlotsToday();
+  const soon = agenda(isoOf(addDays(dateOf(t), 1)), isoOf(addDays(dateOf(t), 14))).filter(x => x.kind !== "post" || !READY.has(x.status) || x.status === "Scheduled");
+  const due = logDue();
+  const projs = liveP.slice().sort((a,b) => (countdown(a)?.label.includes("since") ? 1 : 0) - (countdown(b)?.label.includes("since") ? 1 : 0) || ((a.launchDate || a.startDate || "9") > t ? a.launchDate || a.startDate : a.endDate || "9").localeCompare((b.launchDate || b.startDate || "9") > t ? b.launchDate || b.startDate : b.endDate || "9"));
+  v.innerHTML = `
+    <div class="quick btnrow"><button class="btn primary" type="button" id="qPost">New post</button><button class="btn" type="button" id="qAdd">Add client or project</button>${due.length ? `<button class="btn" type="button" id="qLog">Log followers <span class="badge">${due.length}</span></button>` : ""}<button class="btn ghost" type="button" id="qWeek">Full week</button></div>
+    <div class="kpis"><div><div class="label">Clients</div><div class="v">${liveClients().filter(c => !isProject(c)).length}</div><div class="d">${liveClients().filter(c => !isProject(c) && c.status === "Active").length} active</div></div>
+      <div><div class="label">Projects</div><div class="v">${liveP.length}</div><div class="d">${liveP.filter(p => p.launchDate && p.launchDate >= t && daysBetween(t, p.launchDate) <= 14).length} going live in 2 weeks</div></div>
+      <div><div class="label">This week</div><div class="v">${totals.filled}</div><div class="d">posts planned · ${totals.open} open ${totals.open === 1 ? "slot" : "slots"}</div></div>
+      <div><div class="label">Needs attention</div><div class="v ${attn.some(a => a.tone === "warn") ? "warn" : ""}">${attn.filter(a => a.tone === "warn").length}</div><div class="d">urgent · ${attn.length} in all</div></div></div>
+    <div class="home-grid"><div class="home-main">
+      <section class="card"><div class="wk-head"><h2>Today</h2><span class="muted small">${plural(todays.length, "item")}${open.length ? ` · ${plural(open.length, "open slot")}` : ""}</span></div>
+        ${todays.length || open.length ? `<ul class="slots agenda-l">${todays.map(x => agendaRow(x)).join("")}${open.map(o => `<li class="slot open ag ag-open"><span class="tm">${esc(fmtTime(o.slot.time))}</span><span class="what"><span class="ti">${esc(o.slot.slot || o.slot.platform)}</span><span class="meta">${avatar(o.w)}<span>${esc(wsLabel(o.w))} · ${esc(o.slot.platform)} · open slot</span></span></span><button class="btn small ghost" type="button" data-fill='${esc(JSON.stringify({c:o.w.id, postDate:t, time:o.slot.time, platform:o.slot.platform}))}'>Fill</button></li>`).join("")}</ul>`
+          : `<p class="muted">Nothing scheduled today. A good day to batch-shoot, plan next week, or log results.</p>`}</section>
+      <section class="card"><div class="wk-head"><h2>Coming up</h2><span class="muted small">next 2 weeks</span></div>
+        ${soon.length ? `<ul class="slots agenda-l">${soon.slice(0, 12).map(x => agendaRow(x, true)).join("")}</ul>${soon.length > 12 ? `<p class="small" style="margin:8px 0 0"><button class="linkbtn" type="button" id="hMore">See the full week</button> · ${soon.length - 12} more</p>` : ""}` : `<p class="muted">Nothing in the next two weeks yet.</p>`}</section>
+      ${projs.length ? `<section><div class="wk-head"><h2>Active projects</h2></div><div class="proj-strip">${projs.map(w => { const cd = countdown(w), dl = delivOf(w.id), done = dl.filter(x => x.status === "Delivered").length;
+          return `<button type="button" class="pmini cc-${w.color||0}" data-c="${esc(w.id)}">${cd ? `<span class="cd"><b>${cd.n}</b><span>${esc(cd.label)}</span></span>` : ""}<b class="pn">${esc(w.name)}</b><span class="muted small">${esc([parentOf(w)?.name || "Standalone", w.phase].filter(Boolean).join(" · "))}</span>${dl.length ? `<span class="bar"><span style="width:${Math.round(done / dl.length * 100)}%"></span></span><span class="small">${done}/${dl.length} deliverables</span>` : ""}</button>`; }).join("")}</div></section>` : ""}
+    </div><aside class="home-side">
+      <section class="card"><div class="label">Needs attention</div>${attn.length ? `<ul class="ins" style="margin-top:8px">${attn.slice(0, 8).map(a => `<li class="t-${a.tone}">${avatar(a.c)}<button class="linkbtn" type="button" ${a.id ? `data-item="${esc(a.id)}"` : `data-go='${esc(JSON.stringify({id:a.c.id, sub:a.sub || "today"}))}'`}>${a.text}</button></li>`).join("")}</ul>${attn.length > 8 ? `<p class="small" style="margin:8px 0 0"><button class="linkbtn" type="button" id="hAttn">See all ${attn.length} in Week</button></p>` : ""}` : `<p class="muted small" style="margin:6px 0 0">All clear.</p>`}</section>
+      <section class="card" id="logCard"><div class="label">Follower log</div>
+        ${due.length ? `<p class="muted small" style="margin:6px 0 10px">Due for ${plural(due.length, "account")} (last logged 7+ days ago). Fill in what you have and save once.</p>
+          <form id="hLog">${due.map(w => `<fieldset class="hlog"><legend>${avatar(w)}${esc(wsLabel(w))}<span class="muted small">${lastLogDate(w.id) ? " · " + esc(fmtDate(lastLogDate(w.id))) : " · never"}</span></legend><div class="logf">${(w.platforms || []).map(g => `<label>${esc(g)}<input type="number" inputmode="numeric" min="0" name="${esc(w.id)}|${esc(g)}" placeholder="${esc(latestM(w.id, g) ? String(latestM(w.id, g).followers) : "Followers")}"></label>`).join("")}</div></fieldset>`).join("")}
+          <button class="btn primary small" type="submit" style="margin-top:10px">Save follower counts</button></form>` : `<p class="muted small" style="margin:6px 0 0">Everyone is logged for this week.</p>`}</section>
+    </aside></div>`;
+  $("#qPost").onclick = () => newPost();
+  $("#qAdd").onclick = () => go({name:"newClient"});
+  $("#qWeek").onclick = () => go({name:"week"});
+  if ($("#qLog")) $("#qLog").onclick = () => { $("#logCard").scrollIntoView({behavior:"smooth", block:"start"}); setTimeout(() => $("#hLog input")?.focus({preventScroll:true}), 400); };
+  if ($("#hMore")) $("#hMore").onclick = () => go({name:"week"});
+  if ($("#hAttn")) $("#hAttn").onclick = () => go({name:"week"});
+  $$("[data-item]", v).forEach(b => b.onclick = () => openPost(b.dataset.item));
+  $$("[data-go]", v).forEach(b => b.onclick = () => { const x = JSON.parse(b.dataset.go); go({name:"client", id:x.id, sub:x.sub}); });
+  $$("[data-c]", v).forEach(b => b.onclick = () => go({name:"client", id:b.dataset.c, sub:"today"}));
+  $$("[data-fill]", v).forEach(b => b.onclick = () => { const x = JSON.parse(b.dataset.fill); go({name:"post", id:"", clientId:x.c, isNew:true, preset:{postDate:x.postDate, time:x.time, platform:x.platform}}); });
+  if ($("#hLog")) $("#hLog").onsubmit = async ev => {
+    ev.preventDefault(); let n = 0;
+    for (const [k, val] of new FormData(ev.target).entries()) {
+      const [id, g] = k.split("|"), v2 = num(val); if (v2 == null) continue;
+      const ex = D.metrics.find(m => m.clientId === id && m.platform === g && m.date === t);
+      await save("metrics", {...(ex || {id:uid(), clientId:id, platform:g, date:t}), followers:v2}); n++;
+    }
+    if (!n) { $("#hLog input")?.focus(); return; }
+    toast(`Logged ${plural(n, "count")}.`); renderHome();
+  };
+}
+
+/* first run: nothing on this device yet */
+function renderWelcome(){
+  setHeader({eyebrow:"Welcome", titleHTML:`Client <span>HQ</span>`});
+  $("#view").innerHTML = `<div class="welcome">
+    <div class="hero"><img src="icons/icon-192.png" alt="" width="72" height="72"><div><h2>Every client and project, one place.</h2>
+      <p>Plan posts and shoots, track deliverables, log results and see how each account is growing, all on this device.</p></div></div>
+    <div class="wl-two"><div class="card"><div class="label">Client</div><h3>An account you grow</h3><p class="muted small">A bar, a restaurant, a brand. Ongoing: weekly posting schedule, follower goals, strategy and brand guide, monthly reports.</p></div>
+      <div class="card"><div class="label">Project</div><h3>Work with a start and an end</h3><p class="muted small">A campaign, an event, a series, a brand collab, a shoot or a holiday promo. Deliverables, targets, a brief and a wrap report. Inside a client or on its own.</p></div></div>
+    <ol class="wl-steps"><li><b>Add a client or project.</b> Each one starts from a ready-made template.</li><li><b>Set the posting schedule and goals</b> in its Setup.</li><li><b>Log followers weekly and results after posting.</b> Home and the insights do the rest.</li></ol>
+    <div class="btnrow wl-actions"><button class="btn primary" type="button" id="w1">Add a client</button><button class="btn" type="button" id="w2">Start a project</button><button class="btn" type="button" id="w3">Load the sample</button>
+      <label class="btn ghost filebtn"><input type="file" accept="application/json,.json" id="w4">Restore a backup</label></div>
+    <p class="muted small">Setting up a second device? Back up on the first one (More → Data), then use <b>Restore a backup</b> here. The sample is a made-up bar with a holiday promo, so you can try everything first.</p></div>`;
+  $("#w1").onclick = () => go({name:"newClient", mode:"client"});
+  $("#w2").onclick = () => go({name:"newClient"});
+  $("#w3").onclick = async () => { await loadSample(); toast("Sample loaded."); render(); };
+  $("#w4").onchange = ev => { const f = ev.target.files[0]; ev.target.value = ""; if (f) importFile(f); };
+}
+
+/* More: field notes, data, about */
+function renderMore(){
+  setHeader({eyebrow:"Client HQ", title:"More"});
+  const open = D.notes.filter(n => n.status !== "Done").length;
+  const last = localStorage.getItem("chq-last-backup");
+  $("#view").innerHTML = `<ul class="more-list">
+    <li><button type="button" data-to="notes"><span class="mi">✎</span><span><b>Field notes</b><span class="muted small">${open ? `${plural(open, "open note")}` : "Ideas, bugs and wishes for the next version"}</span></span><span class="chev" aria-hidden="true">›</span></button></li>
+    <li><button type="button" data-to="data"><span class="mi">⛁</span><span><b>Data and backup</b><span class="muted small">${last ? "Last backup " + esc(fmtStamp(last)) : "No backup yet"} · import, export, templates, storage</span></span><span class="chev" aria-hidden="true">›</span></button></li>
+  </ul>
+  <p class="muted small" style="margin:16px 4px">Client HQ · v${APP_VERSION} · Keyboard: <kbd>H</kbd> Home, <kbd>C</kbd> Clients, <kbd>N</kbd> New post, <kbd>W</kbd> Week.</p>`;
+  $$("[data-to]").forEach(b => b.onclick = () => go({name:b.dataset.to}));
+}
 
 /* =====================================================================
    CLIENTS (home)
@@ -401,16 +535,8 @@ function renderClients(){
     $("#e2").onclick = async () => { const c = await loadSample(); toast("Sample loaded."); go({name:"client", id:c.id, sub:"today"}); };
     return;
   }
-  const t = today(), mon = mondayOf(new Date());
-  const top = topLevel();
-  const totals = top.reduce((a, c) => { const f = weekFill(c, mon); a.filled += f.filled; a.open += f.open; a.attn += attention(c).filter(x => x.tone === "warn").length; return a; }, {filled:0, open:0, attn:0});
-  totals.attn += liveClients().filter(w => parentOf(w)).reduce((n, w) => n + attention(w, {projectOnly:true}).filter(x => x.tone === "warn").length, 0);
-  const liveP = liveClients().filter(isProject);
+  const mon = mondayOf(new Date());
   v.innerHTML = `
-    <div class="kpis"><div><div class="label">Active clients</div><div class="v">${liveClients().filter(c => !isProject(c) && c.status === "Active").length}</div><div class="d">${liveClients().filter(c => !isProject(c)).length} in progress</div></div>
-      <div><div class="label">Projects</div><div class="v">${liveP.length}</div><div class="d">${liveP.filter(p => p.launchDate && p.launchDate >= t && daysBetween(t, p.launchDate) <= 14).length} going live in 2 weeks</div></div>
-      <div><div class="label">This week</div><div class="v">${totals.filled}</div><div class="d">posts planned · ${totals.open} open ${totals.open === 1 ? "slot" : "slots"}</div></div>
-      <div><div class="label">Needs attention</div><div class="v ${totals.attn ? "warn" : ""}">${totals.attn}</div><div class="d">across everything</div></div></div>
     <div class="filters" id="kf">${[["all","All"],["client","Clients"],["project","Projects"]].map(([k,l]) => `<button type="button" data-k="${k}" aria-pressed="${kindFilter===k}">${l}</button>`).join("")}</div>
     <div class="home-top"><input class="field-s" id="cq" type="search" placeholder="Search clients and projects" aria-label="Search clients and projects" value="${esc(clientQ)}">
       <select class="field-s" id="cf" aria-label="Show">${[["live","In progress"],["Wrapped","Wrapped"],["Archived","Archived"],["all","Everything"]].map(([k,l]) => `<option value="${k}" ${clientFilter===k?"selected":""}>${l}</option>`).join("")}</select></div>
@@ -1724,7 +1850,7 @@ async function renderData(){
       <p style="margin-top:12px;font-size:13px">Client HQ · Phase 1 · v${APP_VERSION} · baseline v${B.version}</p>
       <div class="btnrow">${waitingWorker ? `<button class="btn primary" type="button" id="updNow">Update to the new version</button>` : `<button class="btn" type="button" id="updCheck">Check for updates</button>`}</div></div>
     <div class="card kbd-card"><h2>Keyboard shortcuts</h2>
-      <dl class="kv"><dt><kbd>N</kbd></dt><dd>Plan a post</dd><dt><kbd>C</kbd></dt><dd>Clients</dd><dt><kbd>W</kbd></dt><dd>Week (everything)</dd><dt><kbd>/</kbd></dt><dd>Search clients and projects</dd><dt><kbd>1</kbd>–<kbd>7</kbd></dt><dd>Switch views inside a client or project</dd><dt><kbd>⌘</kbd> <kbd>S</kbd></dt><dd>Save the post or setup</dd></dl></div></div>`;
+      <dl class="kv"><dt><kbd>H</kbd></dt><dd>Home</dd><dt><kbd>N</kbd></dt><dd>Plan a post</dd><dt><kbd>C</kbd></dt><dd>Clients and projects</dd><dt><kbd>W</kbd></dt><dd>Week (everything)</dd><dt><kbd>/</kbd></dt><dd>Search clients and projects</dd><dt><kbd>1</kbd>–<kbd>7</kbd></dt><dd>Switch views inside a client or project</dd><dt><kbd>⌘</kbd> <kbd>S</kbd></dt><dd>Save the post or setup</dd></dl></div></div>`;
   $("#bkAll").onclick = () => exportBackup(null);
   $("#impIn").onchange = ev => { const f = ev.target.files[0]; ev.target.value = ""; if (f) importFile(f); };
   if ($("#exGo")) $("#exGo").onclick = () => exportBackup($("#exC").value);

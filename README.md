@@ -1,4 +1,4 @@
-# Client HQ: Phase 1 (v1.2.0)
+# Client HQ: Phase 1 (v1.3.0)
 
 A social media manager's workspace that installs on your iPhone, iPad Pro or Mac like an app. It's built on the Whiskey Student engine. Each **client is a project**, and every project opens on the same baseline workspace:
 
@@ -13,10 +13,27 @@ A social media manager's workspace that installs on your iPhone, iPad Pro or Mac
 
 Outside the projects:
 
-- **Clients:** cards for every client (goal progress, this week's slots, next shoot, last follower log, flags). Search and filter by status.
-- **Week:** every client's posts, shoots and open slots in one week view, with a combined *Needs attention* list.
-- **New post (+):** plans a post for the client you're in, or asks which client.
-- **Field notes** and **Data:** the same as Whiskey Student.
+- **Home:** today across everything (see below).
+- **Clients:** cards for every client and project, filtered by All, Clients or Projects, and by status.
+- **Week:** every post, shoot and open slot in one week view, with a combined *Needs attention* list.
+- **New post (+):** plans a post. The Client / project field starts on the one you're in.
+- **More:** Field notes, plus Data and backup.
+
+## Home (v1.3)
+
+The app opens on **Home**: what needs doing today across every client and project.
+
+- **Quick actions:** New post, Add client or project, Log followers (with a count of accounts due), Full week.
+- **Snapshot:** clients, projects, posts planned this week with open slots, and urgent items.
+- **Today:** posts, shoots, deliverables due, project milestones and open slots, each tagged with its client or project.
+- **Coming up:** the next two weeks of the same.
+- **Active projects:** countdown, phase and deliverables progress.
+- **Needs attention:** everything flagged, urgent first.
+- **Follower log:** one form for every account that's 7+ days overdue. Fill in what you have and save once.
+
+On a new device with no data, Home shows a **welcome page** instead: what a client and a project are, three steps to start, and buttons to Add a client, Start a project, Load the sample, or **Restore a backup** (how you set up the iPad from the iPhone).
+
+**Tabs:** Home · Clients · + New post · Week · More. **Field notes** and **Data and backup** are under **More**.
 
 ## Clients and projects (v1.1 + v1.2)
 
@@ -92,7 +109,7 @@ The repo holds only the app's code. Client data never goes to GitHub.
 ## Data and backups
 
 - Everything is stored **on the device only**, like Whiskey Student. iPhone and iPad keep separate data.
-- **Data → Back up now** saves one file. **Choose backup file** on the other device merges it in: newer edits win, and deletes carry over.
+- **More → Data → Back up now** saves one file. **Choose backup file** on the other device merges it in: newer edits win, and deletes carry over.
 - **Export one client** saves a single client's file, to move it to another device or hand it to another manager.
 - The app reminds you if you haven't backed up in 2 weeks.
 
@@ -125,4 +142,4 @@ The likely Phase 2 path: Supabase sync across your devices (the same approach as
 
 ## Keyboard shortcuts (Magic Keyboard / Mac)
 
-`N` new post · `C` clients · `W` week · `/` search · `1`–`7` switch views inside a client or project · `⌘ S` save
+`H` home · `N` new post · `C` clients · `W` week · `/` search · `1`–`7` switch views inside a client or project · `⌘ S` save
