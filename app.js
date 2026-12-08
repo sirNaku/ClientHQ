@@ -9,7 +9,7 @@
    devices and, in Phase 2, multiple managers without changing the data shape. */
 (() => {
 "use strict";
-const APP_VERSION = "1.3.2";
+const APP_VERSION = "1.3.3";
 let swReg = null, waitingWorker = null;
 const wideMQ = matchMedia("(min-width: 820px)");
 const isWide = () => wideMQ.matches;

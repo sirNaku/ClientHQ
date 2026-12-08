@@ -720,3 +720,6 @@ kbd{font-family:var(--f-mono);font-size:12px;border:1px solid var(--line);border
 .today-h h2{display:flex;flex-direction:column;gap:2px}
 .today-date{font-family:var(--f-body);font-size:14px;font-weight:700;color:var(--muted);letter-spacing:0}
 .wl-me{margin:0}
+/* v1.3.3: the header sits a little lower, clear of the status bar */
+.top{padding-top:calc(env(safe-area-inset-top,0px) + 12px)}
+@media (min-width:820px){.top{padding-top:calc(env(safe-area-inset-top,0px) + 8px)}}
