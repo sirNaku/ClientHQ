@@ -64,7 +64,12 @@ const fmtN = n => n == null ? "—" : Math.abs(n) >= 10000 ? (n/1000).toFixed(Ma
 const pct = x => x == null ? "—" : (x*100).toFixed(1) + "%";
 const plural = (n, w, p) => `${n} ${n === 1 ? w : (p || w + "s")}`;
 const initials = name => (name || "?").replace(/^(the|sample[:\s—-]*)\s+/i, "").split(/\s+/).filter(Boolean).slice(0,2).map(w => w[0]).join("").toUpperCase() || "?";
-const avatar = c => `<b class="av cc-${c.color||0}" aria-hidden="true">${esc(initials(c.name))}</b>`;
+/* color index for the cc-0..cc-7 classes; never trust a stored value inside markup */
+const ccOf = w => { const n = Math.trunc(Number(w && w.color)); return n >= 0 && n < 8 ? n : 0; };
+/* only http(s) and mailto links become clickable; a bare "instagram.com/..." gets https:// */
+const safeURL = u => { let x = String(u ?? "").trim(); if (!x) return ""; if (!/^[a-z][a-z0-9+.-]*:/i.test(x)) x = "https://" + x;
+  try { const url = new URL(x); return /^(https?|mailto):$/.test(url.protocol) ? url.href : ""; } catch { return ""; } };
+const avatar = c => `<b class="av cc-${ccOf(c)}" aria-hidden="true">${esc(initials(c.name))}</b>`;
 
 let toastTimer;
 function toast(msg, action){
@@ -87,8 +92,15 @@ function openDB(){
       for (const s of STORES) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, {keyPath:"id"});
       if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv", {keyPath:"key"});
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      const d = r.result;
+      // a newer version of the app (another tab, or the installed app) needs to upgrade the database: let it
+      d.onversionchange = () => { d.close(); toast("Client HQ was updated in another window.", {label:"Reload", run:() => location.reload()}); };
+      res(d);
+    };
     r.onerror = () => rej(r.error);
+    // an older copy of the app is still open and holding the database
+    r.onblocked = () => toast("Close Client HQ in your other tabs or windows to finish updating.");
   });
 }
 const store = (name, mode = "readonly") => idb.transaction(name, mode).objectStore(name);
@@ -116,6 +128,32 @@ async function remove(s, id){
   await put(s, {...clone(r), deleted:true, updatedAt:nowISO()});
   D[s] = D[s].filter(x => x.id !== id);
   return clone(r);
+}
+/* several writes in one transaction: they all land, or none do. rows: [[store, record], ...] */
+function writeAll(rows){
+  const names = [...new Set(rows.map(([s]) => s))];
+  if (!names.length) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const tx = idb.transaction(names, "readwrite");
+    for (const [s, r] of rows) tx.objectStore(s).put(r);
+    tx.oncomplete = () => res();
+    tx.onabort = () => rej(tx.error || new Error("Transaction aborted"));
+  });
+}
+/* soft-delete many records at once; returns [[store, record], ...] as they were, for undo */
+async function removeMany(pairs){
+  const stamp = nowISO(), kept = [];
+  for (const [s, id] of pairs) { const r = D[s].find(x => x.id === id); if (r) kept.push([s, clone(r)]); }
+  await writeAll(kept.map(([s, r]) => [s, {...clone(r), deleted:true, updatedAt:stamp}]));
+  for (const [s, r] of kept) D[s] = D[s].filter(x => x.id !== r.id);
+  return kept;
+}
+/* save many records at once (used by undo) */
+async function saveMany(pairs){
+  const stamp = nowISO();
+  for (const [, r] of pairs) { r.updatedAt = stamp; if (!r.createdAt) r.createdAt = stamp; r.deleted = false; }
+  await writeAll(pairs.map(([s, r]) => [s, clone(r)]));
+  for (const [s, r] of pairs) { const i = D[s].findIndex(x => x.id === r.id); if (i >= 0) D[s][i] = clone(r); else D[s].push(clone(r)); }
 }
 
 const C = id => D.clients.find(c => c.id === id);
@@ -486,7 +524,7 @@ function renderHome(){
       <section class="card"><div class="wk-head"><h2>Coming up</h2><span class="muted small">next 2 weeks</span></div>
         ${soon.length ? `<ul class="slots agenda-l">${soon.slice(0, 12).map(x => agendaRow(x, true)).join("")}</ul>${soon.length > 12 ? `<p class="small" style="margin:8px 0 0"><button class="linkbtn" type="button" id="hMore">See the full week</button> · ${soon.length - 12} more</p>` : ""}` : `<p class="muted">Nothing in the next two weeks yet.</p>`}</section>
       ${projs.length ? `<section><div class="wk-head"><h2>Active projects</h2></div><div class="proj-strip">${projs.map(w => { const cd = countdown(w), dl = delivOf(w.id), done = dl.filter(x => x.status === "Delivered").length;
-          return `<button type="button" class="pmini cc-${w.color||0}" data-c="${esc(w.id)}">${cd ? `<span class="cd"><b>${cd.n}</b><span>${esc(cd.label)}</span></span>` : ""}<b class="pn">${esc(w.name)}</b><span class="muted small">${esc([parentOf(w)?.name || "Standalone", w.phase].filter(Boolean).join(" · "))}</span>${dl.length ? `<span class="bar"><span style="width:${Math.round(done / dl.length * 100)}%"></span></span><span class="small">${done}/${dl.length} deliverables</span>` : ""}</button>`; }).join("")}</div></section>` : ""}
+          return `<button type="button" class="pmini cc-${ccOf(w)}" data-c="${esc(w.id)}">${cd ? `<span class="cd"><b>${cd.n}</b><span>${esc(cd.label)}</span></span>` : ""}<b class="pn">${esc(w.name)}</b><span class="muted small">${esc([parentOf(w)?.name || "Standalone", w.phase].filter(Boolean).join(" · "))}</span>${dl.length ? `<span class="bar"><span style="width:${Math.round(done / dl.length * 100)}%"></span></span><span class="small">${done}/${dl.length} deliverables</span>` : ""}</button>`; }).join("")}</div></section>` : ""}
     </div><aside class="home-side">
       <section class="card"><div class="label">Needs attention</div>${attn.length ? `<ul class="ins" style="margin-top:8px">${attn.slice(0, 8).map(a => `<li class="t-${a.tone}">${avatar(a.c)}<button class="linkbtn" type="button" ${a.id ? `data-item="${esc(a.id)}"` : `data-go='${esc(JSON.stringify({id:a.c.id, sub:a.sub || "today"}))}'`}>${a.text}</button></li>`).join("")}</ul>${attn.length > 8 ? `<p class="small" style="margin:8px 0 0"><button class="linkbtn" type="button" id="hAttn">See all ${attn.length} in Week</button></p>` : ""}` : `<p class="muted small" style="margin:6px 0 0">All clear.</p>`}</section>
       <section class="card" id="logCard"><div class="label">Follower log</div>
@@ -619,7 +657,7 @@ function clientCard(c, mon){
   const warn = attention(c).filter(x => x.tone === "warn").length + projectsOf(c.id).filter(isLiveStatus).reduce((n, p) => n + attention(p, {projectOnly:true}).filter(x => x.tone === "warn").length, 0);
   const ll = lastLogDate(c.id);
   const projs = projectsOf(c.id).filter(isLiveStatus);
-  return `<button type="button" class="ccard cc-${c.color||0}" data-c="${esc(c.id)}">
+  return `<button type="button" class="ccard cc-${ccOf(c)}" data-c="${esc(c.id)}">
     <div class="hd">${avatar(c)}<div style="min-width:0"><h3>${esc(c.name)}${c.sample ? `<span class="sample-tag">Sample</span>` : ""}</h3><div class="sub">${esc([c.type, c.status, (c.platforms||[]).join(", ")].filter(Boolean).join(" · "))}</div></div></div>
     ${s && s.state !== "nodata" ? `<div><div class="ln"><span>${esc(g.platform)}: <b>${fmtN(s.now)}</b> / ${fmtN(s.target)}</span><span class="${s.state === "behind" || s.state === "missed" ? "flag" : "flag ok"}">${{behind:"Behind pace", onpace:"On pace", reached:"Goal reached", missed:"Goal date passed"}[s.state]}</span></div>
       <div class="bar"><span style="width:${Math.round(s.progress*100)}%"></span></div></div>` : `<div class="ln"><span class="muted">${g ? "Log followers to track the goal" : "No growth goal yet"}</span></div>`}
@@ -635,7 +673,7 @@ function projectCard(w){
   const cd = countdown(w);
   const tg = (w.targets || [])[0], ts = tg ? targetState(w, tg) : null;
   const warn = attention(w, {projectOnly: !!parentOf(w)}).filter(x => x.tone === "warn").length;
-  return `<button type="button" class="ccard pcard cc-${w.color||0}" data-c="${esc(w.id)}">
+  return `<button type="button" class="ccard pcard cc-${ccOf(w)}" data-c="${esc(w.id)}">
     <div class="hd">${avatar(w)}<div style="min-width:0"><h3>${esc(w.name)}${w.sample ? `<span class="sample-tag">Sample</span>` : ""}</h3><div class="sub">${esc([ptype(w)?.label || "Project", parentOf(w) ? "for " + parentOf(w).name : "Standalone"].join(" · "))}</div></div>
       ${cd ? `<div class="cd"><b>${cd.n}</b><span>${esc(cd.label)}</span></div>` : ""}</div>
     <div class="ln"><span>${esc(w.status)}</span><span>${esc(w.phase || "")}</span></div>
@@ -958,7 +996,7 @@ function renderDeliverables(w){
         <label class="dl-f">Due<input type="date" data-k="due" value="${esc(x.due || "")}"></label>
         <label class="dl-f">Status<select data-k="status">${DELIV_STATUSES.map(s => `<option ${s===x.status?"selected":""}>${s}</option>`).join("")}</select></label>
         <label class="dl-f wide">Link<input type="url" data-k="link" value="${esc(x.link || "")}" placeholder="Delivery or asset link"></label>
-        <div class="btnrow dl-act">${x.link ? `<a class="btn small ghost" href="${esc(x.link)}" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn small ghost" type="button" data-plan>Plan a post</button><button class="btn small ghost danger" type="button" data-del aria-label="Delete deliverable">Delete</button></div></li>`).join("")}</ul>`
+        <div class="btnrow dl-act">${safeURL(x.link) ? `<a class="btn small ghost" href="${esc(safeURL(x.link))}" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn small ghost" type="button" data-plan>Plan a post</button><button class="btn small ghost danger" type="button" data-del aria-label="Delete deliverable">Delete</button></div></li>`).join("")}</ul>`
       : `<div class="empty"><p>${all.length ? "Everything is delivered." : "No deliverables yet. Add each asset the project owes: posts, photo sets, edits, reports."}</p></div>`}`;
   $$("[data-show]", body).forEach(b => b.onclick = () => { delivShow = b.dataset.show; renderDeliverables(w); });
   $("#dlF").onsubmit = async ev => {
@@ -1045,7 +1083,7 @@ function renderToday(c){
 }
 function postRow(c, p, time, who){
   const shoot = isShoot(p);
-  return `<li class="slot${shoot ? " shoot" : ""}${who ? " cc-" + (who.color||0) : ""}"><span class="tm">${esc(fmtTime(time) || (shoot ? "Shoot" : ""))}</span>
+  return `<li class="slot${shoot ? " shoot" : ""}${who ? " cc-" + ccOf(who) : ""}"><span class="tm">${esc(fmtTime(time) || (shoot ? "Shoot" : ""))}</span>
     <button class="what" type="button" data-item="${esc(p.id)}">${who ? "" : pillarDot(c, p.pillar)}<span class="ti">${esc(p.title)}</span><span class="meta">${who ? `<span class="who">${esc(who.name)}</span> · ` : ""}${esc(shoot ? "Shoot day" + (p.location ? " · " + p.location : "") : p.platform)}${p.projectId && p.projectId !== c.id && C(p.projectId) ? ` · <span class="pj">${esc(C(p.projectId).name)}</span>` : ""}${p.series ? " · " + esc(p.series) : ""}</span></button>
     ${statusPill(p.status)}</li>`;
 }
@@ -1705,9 +1743,9 @@ function renderSetup(c){
     const n = postsOf(c.id).length;
     $("#suDelMsg").innerHTML = `Delete <b>${esc(c.name)}</b>${projectsOf(c.id).length ? `, its ${plural(projectsOf(c.id).length, "project")}` : ""} and its ${plural(n, "post")}, ideas, results and docs from this device? <button class="btn small danger" type="button" id="suYes">Delete</button>`;
     $("#suYes").onclick = async () => {
-      const kept = await deleteClient(c.id); dirty = false;
+      let kept; try { kept = await deleteClient(c.id); } catch { return toast("Couldn't delete. Nothing was changed."); } dirty = false;
       go({name:"clients"}, {replace:true});
-      toast(`${c.name} deleted.`, {label:"Undo", run: async () => { for (const [s, r] of kept) await save(s, r); go({name:"client", id:c.id, sub:"today"}, {replace:true}); }});
+      toast(`${c.name} deleted.`, {label:"Undo", run: async () => { await saveMany(kept); go({name:"client", id:c.id, sub:"today"}, {replace:true}); }});
     };
   };
   f.onsubmit = async ev => {
@@ -1729,11 +1767,11 @@ function renderSetup(c){
   if (route.focus === "goals") { delete route.focus; setTimeout(() => { $("#su-goals").scrollIntoView({block:"start"}); if (!(c.goals||[]).length) $("#addGoal")?.click(); }, 50); }
 }
 async function deleteClient(cid){
-  const w = C(cid), kept = [];
+  const w = C(cid), pairs = [];
   const ids = [cid, ...(isProject(w) ? [] : projectsOf(cid).map(p => p.id))];
-  for (const s of ["posts","ideas","metrics","docs","deliverables"]) for (const r of D[s].filter(x => ids.includes(x.clientId) || (s === "posts" && ids.includes(x.projectId)))) { const k = await remove(s, r.id); if (k) kept.push([s, k]); }
-  for (const id of ids) { const k = await remove("clients", id); if (k) kept.push(["clients", k]); }
-  return kept.reverse();
+  for (const s of ["posts","ideas","metrics","docs","deliverables"]) for (const r of D[s].filter(x => ids.includes(x.clientId) || (s === "posts" && ids.includes(x.projectId)))) pairs.push([s, r.id]);
+  for (const id of ids) pairs.push(["clients", id]);
+  return (await removeMany(pairs)).reverse();
 }
 
 /* ---------- Setup (a project) ---------- */
@@ -1815,9 +1853,9 @@ function renderProjectSetup(w){
     const n = postsOf(w.id).length;
     $("#suDelMsg").innerHTML = `Delete <b>${esc(w.name)}</b>, its ${plural(n, "post")}, deliverables, ideas and docs from this device? <button class="btn small danger" type="button" id="suYes">Delete</button>`;
     $("#suYes").onclick = async () => {
-      const kept = await deleteClient(w.id), back = w.parentId || null; dirty = false;
+      let kept; try { kept = await deleteClient(w.id); } catch { return toast("Couldn't delete. Nothing was changed."); } const back = w.parentId || null; dirty = false;
       go(back ? {name:"client", id:back, sub:"today"} : {name:"clients"}, {replace:true});
-      toast(`${w.name} deleted.`, {label:"Undo", run: async () => { for (const [s, r] of kept) if (r) await save(s, r); go({name:"client", id:w.id, sub:"today"}, {replace:true}); }});
+      toast(`${w.name} deleted.`, {label:"Undo", run: async () => { await saveMany(kept.filter(([, r]) => r)); go({name:"client", id:w.id, sub:"today"}, {replace:true}); }});
     };
   };
   f.onsubmit = async ev => {
@@ -1943,12 +1981,12 @@ function renderWeek(){
     const ds = isoOf(d);
     const rows = shown.flatMap(c => rowsFor(c, ds)).sort((a,b) => ((a.type === "open" ? a.slot.time : a.time) || "99").localeCompare((b.type === "open" ? b.slot.time : b.time) || "99"));
     const html = rows.map(r => r.type === "open"
-      ? `<li class="slot open cc-${r.c.color||0}"><span class="tm">${esc(fmtTime(r.slot.time))}</span><span class="what"><span class="ti">${esc(r.slot.slot || r.slot.platform)}</span><span class="meta"><span class="who">${esc(wsLabel(r.c))}</span> · ${esc(r.slot.platform)} · open</span></span>
+      ? `<li class="slot open cc-${ccOf(r.c)}"><span class="tm">${esc(fmtTime(r.slot.time))}</span><span class="what"><span class="ti">${esc(r.slot.slot || r.slot.platform)}</span><span class="meta"><span class="who">${esc(wsLabel(r.c))}</span> · ${esc(r.slot.platform)} · open</span></span>
         <button class="btn small ghost" type="button" data-fill='${esc(JSON.stringify({c:r.c.id, postDate:ds, time:r.slot.time, platform:r.slot.platform}))}'>Fill</button></li>`
       : postRow(r.c, r.post, r.time, r.c)).join("");
     return `<section class="day${ds===t?" is-today":""}"><h3>${DOW[d.getDay()]} <span class="muted">${d.toLocaleDateString(undefined,{month:"short", day:"numeric"})}</span></h3>${html ? `<ul class="slots">${html}</ul>` : `<p class="muted none">Nothing planned.</p>`}</section>`;
   }).join("");
-  v.innerHTML = `<div class="filters" id="wWho"><button type="button" data-w="" aria-pressed="${!weekWho}">Everything</button>${live.map(c => `<button type="button" class="cc-${c.color||0}" data-w="${esc(c.id)}" aria-pressed="${weekWho===c.id}"><span class="pdot" style="--pc:var(--cc)"></span>${esc(c.name)}</button>`).join("")}</div>
+  v.innerHTML = `<div class="filters" id="wWho"><button type="button" data-w="" aria-pressed="${!weekWho}">Everything</button>${live.map(c => `<button type="button" class="cc-${ccOf(c)}" data-w="${esc(c.id)}" aria-pressed="${weekWho===c.id}"><span class="pdot" style="--pc:var(--cc)"></span>${esc(c.name)}</button>`).join("")}</div>
     <div class="wk-grid"><div style="min-width:0"><div class="wk-head"><h2>${label}</h2><div class="btnrow">
       <button class="btn small ghost" type="button" id="wPrev" aria-label="Previous week">‹</button>${weekAll ? `<button class="btn small ghost" type="button" id="wNow">This week</button>` : ""}<button class="btn small ghost" type="button" id="wNext" aria-label="Next week">›</button></div></div>
       <div class="week">${dayHTML}</div></div>
@@ -2041,22 +2079,40 @@ async function exportBackup(clientId){
   if (r !== "cancelled" && !clientId) { localStorage.setItem("chq-last-backup", nowISO()); toast("Backup ready."); if (route.name === "data") renderData(); }
   else if (r !== "cancelled") toast(isProject(c) ? "Project file ready." : "Client file ready.");
 }
+/* a record from a backup must look like one of ours before it goes near the database */
+const OWNED = new Set(["posts","ideas","metrics","docs","deliverables"]);   // stores whose records belong to a client
+const isId = v => typeof v === "string" && v.length > 0 && v.length <= 100;
+const isStamp = v => v == null || v === "" || (typeof v === "string" && !isNaN(Date.parse(v)));
 async function importFile(file){
+  const bad = "That file isn't a Client HQ backup.";
   let data;
-  try { data = JSON.parse(await file.text()); } catch { return toast("That file isn't a Client HQ backup."); }
-  if (!data || data.app !== "client-hq" || typeof data.records !== "object") return toast("That file isn't a Client HQ backup.");
-  let added = 0, updated = 0;
-  const existing = {};
-  for (const s of STORES) existing[s] = new Map((await all(s)).map(r => [r.id, r]));
-  for (const s of STORES) for (const r of (data.records[s] || [])) {
-    if (!r || typeof r !== "object" || !r.id) continue;
+  try { data = JSON.parse(await file.text()); } catch { return toast(bad); }
+  if (!data || typeof data !== "object" || data.app !== "client-hq" || !data.records || typeof data.records !== "object" || Array.isArray(data.records)) return toast(bad);
+  for (const s of STORES) if (data.records[s] != null && !Array.isArray(data.records[s])) return toast("That backup is damaged. Nothing was imported.");
+  let existing;
+  try { existing = {}; for (const s of STORES) existing[s] = new Map((await all(s)).map(r => [r.id, r])); }
+  catch { return toast("Couldn't read this device's data. Nothing was imported."); }
+  // clients known here or arriving in this file (tombstones count, so a deleted client's records still merge)
+  const clientIds = new Set(existing.clients.keys());
+  for (const r of data.records.clients || []) if (r && isId(r.id)) clientIds.add(r.id);
+  const valid = (s, r) => r && typeof r === "object" && !Array.isArray(r) && isId(r.id) && isStamp(r.updatedAt) && isStamp(r.createdAt) &&
+    (!OWNED.has(s) || (isId(r.clientId) && clientIds.has(r.clientId))) &&
+    (r.projectId == null || r.projectId === "" || isId(r.projectId)) &&
+    (s !== "clients" || r.parentId == null || r.parentId === "" || isId(r.parentId));
+  const rows = [], seen = new Set(); let added = 0, updated = 0, skipped = 0;
+  for (const s of STORES) for (const r of data.records[s] || []) {
+    if (!valid(s, r)) { skipped++; continue; }
+    const key = s + ":" + r.id; if (seen.has(key)) continue; seen.add(key);
     const cur = existing[s].get(r.id);
     if (cur && (cur.updatedAt || "") >= (r.updatedAt || "")) continue;
-    await put(s, r);
+    rows.push([s, r]);
     if (!r.deleted) cur && !cur.deleted ? updated++ : added++;
   }
+  // one transaction: a failure part-way leaves the device exactly as it was
+  try { await writeAll(rows); } catch { return toast("Import failed. Nothing was changed."); }
   await loadAll();
-  toast(added || updated ? `Imported: ${added} new, ${updated} updated.` : "Nothing new in that file.");
+  const note = skipped ? ` Skipped ${plural(skipped, "damaged record")}.` : "";
+  toast((added || updated ? `Imported: ${added} new, ${updated} updated.` : "Nothing new in that file.") + note);
   render(); window.scrollTo({top:0});
 }
 async function renderData(){
